@@ -14,7 +14,8 @@ pub trait Entity {
 /// The immutable identity of an `E`, e.g. `dummy-3f2a9c1e-…`.
 ///
 /// An id says what it identifies, and the id of one aggregate is never accepted as another's:
-/// the compiler rejects it in code, and parsing rejects it in input.
+/// the compiler rejects it in code, and parsing rejects it in input. The UUID is a version 7, which
+/// grows with time: rows created at the same instant keep their order.
 #[derive(Debug)]
 pub struct EntityId<E> {
     value: String,
@@ -24,7 +25,7 @@ pub struct EntityId<E> {
 impl<E: Entity> EntityId<E> {
     #[must_use]
     pub fn generate() -> Self {
-        Self::from_value(format!("{}-{}", E::PREFIX, Uuid::new_v4()))
+        Self::from_value(format!("{}-{}", E::PREFIX, Uuid::now_v7()))
     }
 
     fn from_value(value: String) -> Self {
