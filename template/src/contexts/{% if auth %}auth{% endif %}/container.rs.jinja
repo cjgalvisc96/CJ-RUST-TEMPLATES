@@ -1,21 +1,22 @@
 {%- set repository = {'postgres': 'PostgresUserRepository', 'mongo': 'MongoUserRepository'}[db] -%}
-//! Wires authentication.
+//! Wires the auth context.
 
 use std::sync::Arc;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::{
         application::{
             commands::{ {{- 'ChangeRoleCommand, ' if authorization else '' }}LogInCommand, RefreshTokensCommand, RegisterUserCommand},
             ports::TokenService,
             queries::GetUserQuery,
+            service::AuthContractService,
         },
         domain::repositories::UserRepository,
         infrastructure::{
-            jwt::JwtTokenService, passwords::Argon2PasswordHasher, repositories::{{ repository }},
+            jwt::JwtTokenService, passwords::Argon2PasswordHasher, {{ 'rbac::RbacAuthorizer, ' if authorization else '' }}repositories::{{ repository }},
         },
     },
-    container::SharedContainer,
+    shared::{container::SharedContainer, contracts::auth::AuthService},
 };
 
 pub struct AuthContainer {
@@ -28,6 +29,8 @@ pub struct AuthContainer {
     pub change_role: ChangeRoleCommand,
 {%- endif %}
     pub get_user: GetUserQuery,
+    /// What the rest of the application receives: the contract, never this context's internals.
+    pub service: Arc<dyn AuthService>,
 }
 
 impl AuthContainer {
@@ -48,6 +51,7 @@ impl AuthContainer {
             change_role: ChangeRoleCommand::new(Arc::clone(&repository)),
 {%- endif %}
             get_user: GetUserQuery::new(Arc::clone(&repository)),
+            service: Arc::new(AuthContractService::new(Arc::clone(&tokens){{ ', Arc::new(RbacAuthorizer)' if authorization else '' }})),
             repository,
             tokens,
         }

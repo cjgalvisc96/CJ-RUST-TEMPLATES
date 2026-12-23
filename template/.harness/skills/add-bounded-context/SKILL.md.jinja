@@ -99,7 +99,7 @@ its handlers in `presentation/api/docs.rs` for the OpenAPI document. The boundar
 enforced already (`tests/architecture`).
 {%- if authorization %} Take a `Caller` in
 every handler and start it with `caller.require("<name>s:read")?` (or `write`, `delete`…), and grant those permissions
-to roles in `contexts/shared/authorization/domain/entities.rs`.
+to roles in `contexts/auth/domain/roles.rs`.
 {%- elif auth %} Take a `Caller` in
 every handler, as the dummies' ones do: that is what asks for a token.
 {%- endif %}

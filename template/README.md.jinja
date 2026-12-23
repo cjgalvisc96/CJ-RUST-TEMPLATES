@@ -60,10 +60,7 @@ src/
 ├── contexts/
 │   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
 {%- if auth %}
-│   │   ├── auth/              # users, passwords and tokens
-{%- endif %}
-{%- if authorization %}
-│   │   └── authorization/     # roles and their permissions
+│   ├── auth/              # users, passwords and tokens{{ '; roles and their permissions' if authorization else '' }}
 {%- endif %}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)

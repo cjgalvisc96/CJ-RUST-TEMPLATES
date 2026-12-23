@@ -1,8 +1,8 @@
 use async_trait::async_trait;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::domain::entities::{User, UserId},
-    domain::errors::DomainError,
+    shared::domain::errors::DomainError,
 };
 
 /// Port: persistence of users.

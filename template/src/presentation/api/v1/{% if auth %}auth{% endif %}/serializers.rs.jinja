@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use validator::Validate;
 
-use crate::contexts::shared::auth::application::dto::{Credentials, TokenPair, UserOutput};
+use crate::contexts::auth::application::dto::{Credentials, TokenPair, UserOutput};
 
 // No `Debug` on what holds a password or a token. The messages replace the default ones, which
 // would repeat the rejected password in the response.

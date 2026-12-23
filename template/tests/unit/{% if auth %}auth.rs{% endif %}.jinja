@@ -1,14 +1,10 @@
-use {{ module_name }}::contexts::shared::{
-{%- if authorization %}
-    authorization::{
-        application::ports::Authorizer, domain::entities::Role, infrastructure::rbac::RbacAuthorizer,
-    },
-{%- endif %}
+use {{ module_name }}::contexts::{
     auth::{
-        application::ports::PasswordHasher, domain::entities::normalise_email,
-        infrastructure::passwords::Argon2PasswordHasher,
+        application::ports::{{ '{Authorizer, PasswordHasher}' if authorization else 'PasswordHasher' }},
+        domain::{{ '{entities::normalise_email, roles::Role}' if authorization else 'entities::normalise_email' }},
+        infrastructure::{{ '{passwords::Argon2PasswordHasher, rbac::RbacAuthorizer}' if authorization else 'passwords::Argon2PasswordHasher' }},
     },
-    domain::errors::DomainError,
+    shared::domain::errors::DomainError,
 };
 
 #[test]

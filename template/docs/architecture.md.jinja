@@ -20,10 +20,7 @@ src/
 ├── contexts/
 │   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
 {%- if auth %}
-│   │   ├── auth/              # users, passwords and tokens
-{%- endif %}
-{%- if authorization %}
-│   │   └── authorization/     # roles and their permissions
+│   ├── auth/              # users, passwords and tokens{{ '; roles and their permissions' if authorization else '' }}
 {%- endif %}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)
@@ -52,7 +49,7 @@ type), and by parsing in input. A malformed id is answered with `422`.
 | `application` | `domain`, the contracts; also `tracing` | `infrastructure`, `platform`, every other crate |
 | `infrastructure` | `domain`, `application` | the web framework, `platform` |
 | `platform` | the contexts | the web framework, `presentation` |
-| `presentation` | `application`, `platform` | `domain`, `infrastructure`, the database driver |
+| `presentation` | `application`, the contracts, `platform` | `domain`, `infrastructure`, the database driver |
 
 `task check:architecture` enforces them: `tests/architecture/main.rs` parses every source file and
 checks each path it mentions. What no rule allows is forbidden, so a new context is covered without
@@ -99,7 +96,7 @@ one: its handler takes a `Caller`, and a test checks that no route forgot to. Pa
 one takes no database query; the price is that a token cannot be revoked before it expires. Changing
 `JWT_SECRET` ends every session at once.
 {% if authorization %}
-Each user has one **role**, and `contexts/shared/authorization/domain/entities.rs` says what each role
+Each user has one **role**, and `contexts/auth/domain/roles.rs` says what each role
 may do:
 
 | Role | May |
@@ -111,6 +108,10 @@ A route names the permission it needs, `caller.require("dummies:delete")?`, and 
 role does not grant it. No route changes a role: an operator runs
 `task auth:role EMAIL=ana@example.com ROLE=admin`. The new role applies from the next access token on.
 {% endif %}
+Authentication is a bounded context like any other (`contexts/auth`). The routes, and any context that
+needs it, know only its contract, `contexts/shared/contracts/auth.rs`. Most use cases need even less: pass
+them the `user_id`.
+
 Not included, because they depend on the product: confirming the email address, resetting a password,
 and limiting login attempts (do that in the gateway or load balancer in front of the API).
 

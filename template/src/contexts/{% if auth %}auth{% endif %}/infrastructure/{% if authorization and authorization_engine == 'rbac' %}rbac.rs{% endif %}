@@ -1,8 +1,8 @@
 //! Role-based access control: a user has one role, and the role has the permissions.
 
-use crate::contexts::shared::{
-    authorization::{application::ports::Authorizer, domain::entities::Role},
-    domain::errors::DomainError,
+use crate::contexts::{
+    auth::{application::ports::Authorizer, domain::roles::Role},
+    shared::domain::errors::DomainError,
 };
 
 pub struct RbacAuthorizer;

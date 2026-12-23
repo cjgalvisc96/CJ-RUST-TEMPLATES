@@ -1,0 +1,23 @@
+//! Contract of the auth context — everything the rest of the application may know about it.
+
+use crate::contexts::shared::domain::errors::DomainError;
+
+/// Message: who is making a request, as its access token says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Principal {
+    pub user_id: String,
+{%- if authorization %}
+    pub role: String,
+{%- endif %}
+}
+
+/// Service: who is calling{{ ', and whether they may' if authorization else '' }}.
+pub trait AuthService: Send + Sync {
+    /// Who the access token belongs to; `Unauthenticated` when it is not valid.
+    fn authenticate(&self, token: &str) -> Result<Principal, DomainError>;
+{%- if authorization %}
+
+    /// Fails with `PermissionDenied` unless the caller's role grants the permission.
+    fn authorize(&self, principal: &Principal, permission: &str) -> Result<(), DomainError>;
+{%- endif %}
+}

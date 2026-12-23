@@ -4,15 +4,15 @@ use jiff::Timestamp;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::{
         application::{
-            dto::{Principal, TokenPair},
+            dto::TokenPair,
             ports::TokenService,
         },
-        domain::entities::User,
+        domain::{{ '{entities::User, roles::Role}' if authorization else 'entities::User' }},
     },
-    domain::errors::DomainError,
+    shared::{contracts::auth::Principal, domain::errors::DomainError},
 };
 
 const ALGORITHM: Algorithm = Algorithm::HS256;
@@ -110,7 +110,7 @@ impl TokenService for JwtTokenService {
 {%- if authorization %}
             role: claims
                 .role
-                .and_then(|role| role.parse().ok())
+                .filter(|role| role.parse::<Role>().is_ok())
                 .ok_or_else(invalid_token)?,
 {%- endif %}
         })

@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::{application::dto::UserOutput, domain::repositories::UserRepository},
-    domain::errors::DomainError,
+    shared::domain::errors::DomainError,
 };
 
 pub struct GetUserQuery {

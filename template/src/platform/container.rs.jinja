@@ -5,14 +5,11 @@ use secrecy::ExposeSecret;
 
 {% endif -%}
 use crate::contexts::{
+{%- if auth %}
+    auth::{container::AuthContainer, infrastructure::jwt::JwtTokenService},
+{%- endif %}
     dummy::container::DummyContainer,
     shared::{
-{%- if auth %}
-        auth::{container::AuthContainer, infrastructure::jwt::JwtTokenService},
-{%- endif %}
-{%- if authorization %}
-        authorization::container::AuthorizationContainer,
-{%- endif %}
         container::SharedContainer, infrastructure::database::Database,
     },
 };
@@ -23,9 +20,6 @@ pub struct ApplicationContainer {
     pub shared: SharedContainer,
 {%- if auth %}
     pub auth: AuthContainer,
-{%- endif %}
-{%- if authorization %}
-    pub authorization: AuthorizationContainer,
 {%- endif %}
     pub dummy: DummyContainer,
 }
@@ -53,9 +47,6 @@ impl ApplicationContainer {
                     settings.jwt_refresh_days,
                 )?,
             ),
-{%- endif %}
-{%- if authorization %}
-            authorization: AuthorizationContainer::default(),
 {%- endif %}
             dummy: DummyContainer::new(&shared),
             shared,

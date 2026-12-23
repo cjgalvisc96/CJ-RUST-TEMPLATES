@@ -16,11 +16,6 @@ const PERSISTENCE: &[&str] = &["{{ {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] 
 const DOMAIN: &[&str] = &["async_trait", "jiff", "thiserror", "uuid"];
 const APPLICATION: &[&str] = &["async_trait", "jiff", "thiserror", "tracing", "uuid"];
 
-{% if auth -%}
-/// The parts of the shared kernel with layers of their own: the rules of a context apply to them.
-const KERNEL_PARTS: &[&str] = &["shared::auth{{ '", "shared::authorization' if authorization else '' }}"];
-
-{% endif -%}
 enum Crates {
     Only(&'static [&'static str]),
     AllBut(&'static [&'static [&'static str]]),
@@ -38,21 +33,9 @@ fn rule_for(module: &str) -> Rule {
         modules: modules.iter().map(|&module| module.to_owned()).collect(),
         crates,
     };
-    let {{ 'mut ' if auth else '' }}parts: Vec<&str> = module.split("::").collect();
-{%- if auth %}
-    for &part in KERNEL_PARTS {
-        let rest = module.strip_prefix("contexts::").and_then(|rest| rest.strip_prefix(part));
-        if let Some(rest) = rest.filter(|rest| rest.is_empty() || rest.starts_with("::")) {
-            parts = ["contexts", part].into_iter().chain(rest.split("::").skip(1)).collect();
-        }
-    }
-{%- endif %}
+    let parts: Vec<&str> = module.split("::").collect();
     let own = |layer: &str| format!("contexts::{}::{layer}", parts[1]);
-{%- if authorization %}
-    let mut allowed = match parts.as_slice() {
-{%- else %}
     match parts.as_slice() {
-{%- endif %}
         ["contexts", "shared", "contracts", ..] => rule(
             &["contexts::shared::contracts", "contexts::shared::domain"],
             Crates::Only(DOMAIN),
@@ -90,6 +73,7 @@ fn rule_for(module: &str) -> Rule {
             let mut rule = rule(
                 &[
                     "contexts::shared::application",
+                    "contexts::shared::contracts",
                     "contexts::shared::domain::errors",
                     "platform",
                     "presentation",
@@ -97,25 +81,11 @@ fn rule_for(module: &str) -> Rule {
                 Crates::AllBut(&[PERSISTENCE]),
             );
             rule.modules.extend(contexts().map(|name| format!("contexts::{name}::application")));
-{%- if auth %}
-            let parts = KERNEL_PARTS.iter();
-            rule.modules.extend(parts.map(|part| format!("contexts::{part}::application")));
-{%- endif %}
             rule
         }
         _ => rule(&[], Crates::Only(&[])),
-{%- if authorization %}
-    };
-    if parts.get(1) == Some(&"shared::auth") {
-        // A user has a role.
-        allowed.modules.push("contexts::shared::authorization::domain".to_owned());
-    }
-    allowed
-}
-{%- else %}
     }
 }
-{%- endif %}
 
 fn contexts() -> impl Iterator<Item = String> {
     fs::read_dir("src/contexts")
@@ -261,11 +231,11 @@ fn a_broken_boundary_is_noticed() {
         ("presentation::api::app", "use crate::contexts::dummy::infrastructure::repositories;"),
         ("presentation::api::app", "use crate::contexts::dummy::domain::entities::Dummy;"),
 {%- if auth %}
-        // The parts of the shared kernel have layers too.
-        ("contexts::shared::auth::domain::entities", "use jsonwebtoken::encode;"),
-        ("contexts::shared::auth::domain::entities", "use crate::contexts::shared::auth::application::dto;"),
-        ("contexts::shared::auth::application::commands", "use crate::contexts::shared::auth::infrastructure::jwt;"),
-        ("presentation::api::security", "use crate::contexts::shared::auth::domain::entities::User;"),
+        // The auth context is known by its contract only.
+        ("contexts::auth::domain::entities", "use jsonwebtoken::encode;"),
+        ("contexts::dummy::application::commands", "use crate::contexts::auth::application::ports::TokenService;"),
+        ("contexts::shared::domain::entities", "use crate::contexts::auth::domain::entities::User;"),
+        ("presentation::api::security", "use crate::contexts::auth::domain::entities::User;"),
 {%- endif %}
         // Code outside the known layers.
         ("contexts::dummy::helpers", "use crate::contexts::shared::domain::errors;"),
