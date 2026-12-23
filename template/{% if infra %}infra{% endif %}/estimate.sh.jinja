@@ -17,7 +17,7 @@ curl -fs -o /dev/null --retry 30 --retry-all-errors --retry-delay 1 "$AWS_ENDPOI
 
 cp stack/*.tf "$work"
 sed -i.bak '/backend "s3"/d' "$work/versions.tf" # nothing to remember
-cd "$work"
-{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} init -input=false >/dev/null
-{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} plan -input=false -out=plan -var-file="$OLDPWD/environments/$environment/terraform.tfvars" >/dev/null
-{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} show -json plan | python3 "$OLDPWD/cost.py" "$environment"
+# Run from here, inside the project, so that mise finds the versions in mise.toml.
+{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} -chdir="$work" init -input=false >/dev/null
+{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} -chdir="$work" plan -input=false -out=plan -var-file="$PWD/environments/$environment/terraform.tfvars" >/dev/null
+{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} -chdir="$work" show -json plan | python3 cost.py "$environment"

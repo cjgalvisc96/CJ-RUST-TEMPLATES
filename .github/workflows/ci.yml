@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
@@ -51,6 +51,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      # Two builds and an Oracle database do not fit next to these.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       # CI is set on the runner, and would make the project expect a database service.
       - run: >-
           env -u CI task test FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
