@@ -50,9 +50,6 @@ contexts/<name>/
 {%- elif db == 'mongo' %}
 3. **`infrastructure/`** — a private serde document that converts to the entity, and the repository,
    built on `Database::collection` (`contexts/shared/infrastructure/database.rs`).
-{%- else %}
-3. **`infrastructure/`** — the table name and the repository, built on `Database::table`
-   (`contexts/shared/infrastructure/database.rs`).
 {%- endif %}
 
 ### 3. Schema
@@ -63,8 +60,6 @@ carries the base columns of the baseline: prefixed id, timestamps, soft delete.
 {%- elif migrations == 'atlas' -%}
 Add the table to `migrations/schema.sql`, with the base columns of `dummies`, then
 `task atlas:diff NAME=add_<name>` generates the migration; review it before committing.
-{%- elif migrations == 'init' -%}
-Add the table name to `ensure_tables` in `src/platform/container.rs`; `task db:init` creates it.
 {%- else -%}
 Nothing to do: MongoDB creates the collection on first write. Create any index the context needs
 where its repository is wired.
@@ -102,6 +97,12 @@ let <name> = <Name>Container::new(&shared, Arc::clone(&dummy.service));
 Add `presentation/api/v1/<name>/{serializers.rs,routes.rs}`, mount it in `presentation/api/app.rs`, and list
 its handlers in `presentation/api/docs.rs` for the OpenAPI document. The boundaries of the new context are
 enforced already (`tests/architecture`).
+{%- if authorization %} Take a `Caller` in
+every handler and start it with `caller.require("<name>s:read")?` (or `write`, `delete`…), and grant those permissions
+to roles in `contexts/shared/authorization/domain/entities.rs`.
+{%- elif auth %} Take a `Caller` in
+every handler, as the dummies' ones do: that is what asks for a token.
+{%- endif %}
 
 ### 6. Tests
 

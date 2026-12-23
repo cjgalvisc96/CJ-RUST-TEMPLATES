@@ -1,0 +1,302 @@
+//! Authentication{{ ' and authorization' if authorization else '' }} through the API, on the test database.
+
+use std::sync::Arc;
+
+use jiff::Timestamp;
+use jsonwebtoken::{EncodingKey, Header, encode};
+use reqwest::{Method, Response, StatusCode};
+use secrecy::ExposeSecret;
+use serde_json::{Value, json};
+
+use {{ module_name }}::{
+    contexts::shared::{
+        auth::domain::entities::{User, UserId},
+        {{ 'authorization::domain::entities::Role, ' if authorization else '' }}domain::errors::DomainError,
+    },
+    platform::container::ApplicationContainer,
+};
+
+use crate::support::{Api, settings, with_api, with_container};
+
+const DUMMIES: &str = "/api/v1/dummies";
+
+async fn on_api(test: impl AsyncFnOnce(Api, Arc<ApplicationContainer>)) {
+    with_container(async |container| {
+        with_api(Arc::clone(&container), async |mut api| {
+            // These tests bring their own tokens, or none.
+            api.http = reqwest::Client::new();
+            test(api, container).await;
+        })
+        .await;
+    })
+    .await;
+}
+
+fn ana() -> Value {
+    json!({"email": "ana@example.com", "password": "correct horse battery"})
+}
+
+/// `ana()` with one field changed.
+fn ana_but(field: &str, value: &str) -> Value {
+    let mut credentials = ana();
+    credentials[field] = value.into();
+    credentials
+}
+
+impl Api {
+    async fn auth(&self, action: &str, body: &Value) -> Response {
+        let url = self.url(&format!("/api/v1/auth/{action}"));
+        self.http.post(url).json(body).send().await.unwrap()
+    }
+
+    /// A request with that `Authorization` header.
+    async fn call(&self, method: Method, path: &str, authorization: &str) -> Response {
+        let request = self.http.request(method, self.url(path));
+        let request = request.header("authorization", authorization);
+        request.send().await.unwrap()
+    }
+
+    async fn get_as(&self, path: &str, token: &str) -> Response {
+        self.call(Method::GET, path, &format!("Bearer {token}")).await
+    }
+
+    /// The tokens of a user who just logged in.
+    async fn log_in(&self) -> (String, String) {
+        let tokens = json_of(self.auth("token", &ana()).await, StatusCode::OK).await;
+        let token = |name: &str| tokens[name].as_str().unwrap().to_owned();
+        (token("access_token"), token("refresh_token"))
+    }
+}
+
+async fn json_of(response: Response, status: StatusCode) -> Value {
+    let actual = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(actual, status, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn register_log_in_and_read_ones_own_user() {
+    on_api(async |api, _| {
+        let registered = api.auth("register", &ana_but("email", " Ana@Example.com ")).await;
+        let user = json_of(registered, StatusCode::CREATED).await;
+        assert!(user["id"].as_str().unwrap().starts_with("user-"));
+        assert_eq!(user["email"], "ana@example.com");
+{%- if authorization %}
+        assert_eq!(user["role"], "member");
+{%- endif %}
+        assert!(!user.to_string().contains("password"));
+
+        let tokens = json_of(api.auth("token", &ana()).await, StatusCode::OK).await;
+        assert_eq!(tokens["token_type"], "bearer");
+        assert_eq!(tokens["expires_in"], 15 * 60);
+        let me = api.get_as("/api/v1/auth/me", tokens["access_token"].as_str().unwrap());
+        assert_eq!(json_of(me.await, StatusCode::OK).await, user);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_address_registers_once() {
+    on_api(async |api, container| {
+        let first = api.auth("register", &ana()).await;
+        assert_eq!(first.status(), StatusCode::CREATED);
+        let again = api.auth("register", &ana_but("email", "ANA@example.com")).await;
+        assert_eq!(json_of(again, StatusCode::CONFLICT).await["error"], "conflict");
+        // A violation of anything else is not reported as a taken address.
+        let repository = &container.auth.repository;
+        let unit_of_work = &container.shared.unit_of_work;
+        let mut user = User::register("bob@example.com", "hash".to_owned()).unwrap();
+        unit_of_work.run(repository.add(&user)).await.unwrap();
+        user.email = "carol@example.com".to_owned();
+        assert!(unit_of_work.run(repository.add(&user)).await.is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn registration_validates_its_input_without_repeating_the_password() {
+    on_api(async |api, _| {
+        for (field, value) in [("password", "too short"), ("email", "not-an-address")] {
+            let refused = api.auth("register", &ana_but(field, value)).await;
+            let refused = json_of(refused, StatusCode::UNPROCESSABLE_ENTITY).await;
+            assert!(!refused.to_string().contains("too short"), "{refused}");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_wrong_password_and_an_unknown_user_look_the_same() {
+    on_api(async |api, _| {
+        api.auth("register", &ana()).await;
+        let wrong = api.auth("token", &ana_but("password", "wrong")).await;
+        assert_eq!(wrong.headers()["www-authenticate"], "Bearer");
+        let wrong = json_of(wrong, StatusCode::UNAUTHORIZED).await;
+        let unknown = api.auth("token", &ana_but("email", "bob@example.com")).await;
+        assert_eq!(json_of(unknown, StatusCode::UNAUTHORIZED).await, wrong);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_refresh_token_buys_new_tokens_and_nothing_else() {
+    on_api(async |api, _| {
+        api.auth("register", &ana()).await;
+        let (access, refresh) = api.log_in().await;
+        let renewed = api.auth("refresh", &json!({"refresh_token": refresh})).await;
+        let renewed = json_of(renewed, StatusCode::OK).await;
+        let me = api.get_as("/api/v1/auth/me", renewed["access_token"].as_str().unwrap());
+        assert_eq!(me.await.status(), StatusCode::OK);
+
+        let swapped = api.auth("refresh", &json!({"refresh_token": access})).await;
+        assert_eq!(swapped.status(), StatusCode::UNAUTHORIZED);
+        let swapped = api.get_as("/api/v1/auth/me", &refresh).await;
+        assert_eq!(swapped.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_tokens_of_a_user_that_is_gone_stop_working() {
+    on_api(async |api, container| {
+        let gone = User::register("gone@example.com", "hash".to_owned()).unwrap();
+        let tokens = container.auth.tokens.issue(&gone).unwrap();
+        let refreshed = json!({"refresh_token": tokens.refresh_token});
+        let refreshed = api.auth("refresh", &refreshed).await;
+        assert_eq!(refreshed.status(), StatusCode::UNAUTHORIZED);
+        let me = api.get_as("/api/v1/auth/me", &tokens.access_token).await;
+        assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_invalid_token_is_refused() {
+    on_api(async |api, _| {
+        let settings = settings();
+        let now = Timestamp::now().as_second();
+        let sign = |secret: &str, field: &str, value: Value| {
+            let mut claims = json!({
+                "sub": UserId::generate().to_string(),
+                "iss": settings.app_name,
+                "aud": "access",
+                "iat": now,
+                "exp": now + 300,
+{%- if authorization %}
+                "role": "admin",
+{%- endif %}
+            });
+            claims[field] = value;
+            let key = EncodingKey::from_secret(secret.as_bytes()).unwrap();
+            encode(&Header::default(), &claims, &key).unwrap()
+        };
+        let secret = settings.jwt_secret.expose_secret();
+        let good = sign(secret, "iat", now.into());
+        assert_eq!(api.get_as(DUMMIES, &good).await.status(), StatusCode::OK);
+
+        let payload = good.split('.').nth(1).unwrap();
+        let refused = [
+            sign(secret, "exp", (now - 1).into()),
+            sign(secret, "exp", Value::Null),
+            sign(secret, "iss", "another-app".into()),
+{%- if authorization %}
+            sign(secret, "role", "emperor".into()),
+{%- endif %}
+            sign(&"x".repeat(32), "iat", now.into()),
+            // {"alg":"none"}, and no signature
+            format!("eyJhbGciOiJub25lIn0.{payload}."),
+            "nonsense".to_owned(),
+        ];
+        for token in refused {
+            let status = api.get_as(DUMMIES, &token).await.status();
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
+        }
+        let basic = api.call(Method::GET, DUMMIES, "Basic abc").await;
+        assert_eq!(basic.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+}
+
+/// Reads the routes from the API's own document, so a new one cannot be forgotten.
+#[tokio::test]
+async fn every_route_needs_a_token_except_the_ones_that_give_it() {
+    const PUBLIC: [&str; 4] = [
+        "/health",
+        "/api/v1/auth/register",
+        "/api/v1/auth/token",
+        "/api/v1/auth/refresh",
+    ];
+    on_api(async |api, _| {
+        let document = api.http.get(api.url("/openapi.json")).send().await.unwrap();
+        let document = json_of(document, StatusCode::OK).await;
+        let mut checked = 0;
+        for (path, methods) in document["paths"].as_object().unwrap() {
+            if PUBLIC.contains(&path.as_str()) {
+                continue;
+            }
+            for (method, operation) in methods.as_object().unwrap() {
+                assert!(operation["responses"]["401"].is_object(), "{path} documents it");
+                let method = method.to_uppercase().parse().unwrap();
+                let request = api.http.request(method, api.url(path));
+                // A valid body, whatever the route: the token is what is missing.
+                let response = request.json(&json!({"name": "x"})).send().await.unwrap();
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{path}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 6, "{checked} routes checked");
+    })
+    .await;
+}
+{%- if authorization %}
+
+#[tokio::test]
+async fn a_role_decides_what_a_user_may_do() {
+    on_api(async |api, container| {
+        api.auth("register", &ana()).await;
+        let member = format!("Bearer {}", api.log_in().await.0);
+        let request = api.http.post(api.url(DUMMIES)).json(&json!({"name": "Widget"}));
+        let created = request.header("authorization", &member).send().await.unwrap();
+        let created = json_of(created, StatusCode::CREATED).await;
+        let url = format!("{DUMMIES}/{}", created["id"].as_str().unwrap());
+        let read = api.call(Method::GET, &url, &member).await;
+        assert_eq!(read.status(), StatusCode::OK);
+        let denied = api.call(Method::DELETE, &url, &member).await;
+        let denied = json_of(denied, StatusCode::FORBIDDEN).await;
+        assert_eq!(denied["error"], "permission_denied");
+
+        let promote = container.auth.change_role.execute("ana@example.com", Role::Admin);
+        let promoted = container.shared.unit_of_work.run(promote).await.unwrap();
+        assert_eq!(promoted.role, "admin");
+        // The old token keeps its role until it expires; a new one has the new role.
+        let denied = api.call(Method::DELETE, &url, &member).await;
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let admin = format!("Bearer {}", api.log_in().await.0);
+        let deleted = api.call(Method::DELETE, &url, &admin).await;
+        assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_a_registered_user_can_be_given_a_role() {
+    with_container(async |container| {
+        let promote = container.auth.change_role.execute("nobody@example.com", Role::Admin);
+        let error = container.shared.unit_of_work.run(promote).await;
+        assert!(matches!(error, Err(DomainError::NotFound { .. })));
+    })
+    .await;
+}
+{%- endif %}
+
+#[tokio::test]
+async fn an_unknown_user_is_not_found() {
+    with_container(async |container| {
+        let id = UserId::generate();
+        let user = container.shared.unit_of_work.run(container.auth.repository.get(&id));
+        let user: Result<_, DomainError> = user.await;
+        assert!(user.unwrap().is_none());
+    })
+    .await;
+}

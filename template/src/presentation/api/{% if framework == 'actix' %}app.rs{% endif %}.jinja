@@ -75,6 +75,9 @@ fn routes(app: &mut web::ServiceConfig) {
             }),
         )
         .route("/docs/{file:.*}", web::get().to(swagger))
+{%- if auth %}
+        .service(web::scope("/api/v1/auth").configure(v1::auth::routes::configure))
+{%- endif %}
         .service(web::scope("/api/v1/dummies").configure(v1::dummy::routes::configure));
 }
 

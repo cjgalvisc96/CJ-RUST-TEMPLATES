@@ -1,0 +1,122 @@
+//! Access and refresh tokens as signed JWTs (HS256): verifying one needs no database.
+
+use jiff::Timestamp;
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use serde::{Deserialize, Serialize};
+
+use crate::contexts::shared::{
+    auth::{
+        application::{
+            dto::{Principal, TokenPair},
+            ports::TokenService,
+        },
+        domain::entities::User,
+    },
+    domain::errors::DomainError,
+};
+
+const ALGORITHM: Algorithm = Algorithm::HS256;
+
+/// The audience keeps the two kinds of token apart: a refresh token opens no route.
+const ACCESS: &str = "access";
+const REFRESH: &str = "refresh";
+
+#[derive(Serialize, Deserialize)]
+struct Claims {
+    sub: String,
+    iss: String,
+    aud: String,
+    iat: i64,
+    exp: i64,
+{%- if authorization %}
+    /// Only in access tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+{%- endif %}
+}
+
+pub struct JwtTokenService {
+    encoding: EncodingKey,
+    decoding: DecodingKey,
+    issuer: String,
+    /// Seconds each kind lasts.
+    access: u32,
+    refresh: u32,
+}
+
+impl JwtTokenService {
+    /// Fails on an empty secret.
+    pub fn new(
+        secret: &str,
+        issuer: &str,
+        access_minutes: u32,
+        refresh_days: u32,
+    ) -> Result<Self, DomainError> {
+        Ok(Self {
+            encoding: EncodingKey::from_secret(secret.as_bytes())
+                .map_err(DomainError::unexpected)?,
+            decoding: DecodingKey::from_secret(secret.as_bytes())
+                .map_err(DomainError::unexpected)?,
+            issuer: issuer.to_owned(),
+            access: access_minutes.saturating_mul(60),
+            refresh: refresh_days.saturating_mul(24 * 60 * 60),
+        })
+    }
+
+    fn sign(&self, user: &User, kind: &str, seconds: u32) -> Result<String, DomainError> {
+        let now = Timestamp::now().as_second();
+        let claims = Claims {
+            sub: user.id.to_string(),
+            iss: self.issuer.clone(),
+            aud: kind.to_owned(),
+            iat: now,
+            exp: now + i64::from(seconds),
+{%- if authorization %}
+            role: (kind == ACCESS).then(|| user.role.to_string()),
+{%- endif %}
+        };
+        encode(&Header::new(ALGORITHM), &claims, &self.encoding).map_err(DomainError::unexpected)
+    }
+
+    fn verify(&self, token: &str, kind: &str) -> Result<Claims, DomainError> {
+        let mut validation = Validation::new(ALGORITHM);
+        validation.set_audience(&[kind]);
+        validation.set_issuer(&[&self.issuer]);
+        validation.set_required_spec_claims(&["exp", "sub", "iss", "aud"]);
+        validation.leeway = 0;
+        decode::<Claims>(token, &self.decoding, &validation)
+            .map(|token| token.claims)
+            .map_err(|_| invalid_token())
+    }
+}
+
+fn invalid_token() -> DomainError {
+    DomainError::Unauthenticated("The token is invalid or has expired".to_owned())
+}
+
+impl TokenService for JwtTokenService {
+    fn issue(&self, user: &User) -> Result<TokenPair, DomainError> {
+        Ok(TokenPair {
+            access_token: self.sign(user, ACCESS, self.access)?,
+            refresh_token: self.sign(user, REFRESH, self.refresh)?,
+            expires_in: u64::from(self.access),
+        })
+    }
+
+    fn verify_access(&self, token: &str) -> Result<Principal, DomainError> {
+        let claims = self.verify(token, ACCESS)?;
+        Ok(Principal {
+            user_id: claims.sub,
+{%- if authorization %}
+            role: claims
+                .role
+                .and_then(|role| role.parse().ok())
+                .ok_or_else(invalid_token)?,
+{%- endif %}
+        })
+    }
+
+    fn verify_refresh(&self, token: &str) -> Result<String, DomainError> {
+        Ok(self.verify(token, REFRESH)?.sub)
+    }
+}

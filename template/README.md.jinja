@@ -25,11 +25,25 @@ site also needs [uv](https://docs.astral.sh/uv/).
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Liveness + database check (`503` when degraded) |
+{%- if auth %}
+| `POST` | `/api/v1/auth/register` | Create a user |
+| `POST` | `/api/v1/auth/token` | Log in: an access and a refresh token |
+| `POST` | `/api/v1/auth/refresh` | Exchange the refresh token for new ones |
+| `GET` | `/api/v1/auth/me` | Who is calling |
+{%- endif %}
 | `POST` | `/api/v1/dummies` | Create a dummy |
 | `GET` | `/api/v1/dummies?limit=&offset=` | List dummies (paginated) |
 | `GET` | `/api/v1/dummies/{id}` | Get one dummy |
 | `PATCH` | `/api/v1/dummies/{id}` | Update a dummy |
-| `DELETE` | `/api/v1/dummies/{id}` | Soft-delete a dummy |
+| `DELETE` | `/api/v1/dummies/{id}` | Soft-delete a dummy{{ ' (administrators only)' if authorization else '' }} |
+{%- if auth %}
+
+Every `/api/v1` endpoint needs `Authorization: Bearer <access token>`, except
+registering, logging in and refreshing.
+{%- if authorization %} New users are
+members; `task auth:role EMAIL=you@example.com ROLE=admin` makes one an administrator.
+{%- endif %}
+{%- endif %}
 
 
 Interactive docs: <http://localhost:8000/docs/>. OpenAPI document: `/openapi.json`.
@@ -45,6 +59,12 @@ src/
 ├── platform/              # settings, logging, telemetry, the root container
 ├── contexts/
 │   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
+{%- if auth %}
+│   │   ├── auth/              # users, passwords and tokens
+{%- endif %}
+{%- if authorization %}
+│   │   └── authorization/     # roles and their permissions
+{%- endif %}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)
 │       ├── application/       # dto.rs, commands.rs, queries.rs — one struct per use case
@@ -67,11 +87,19 @@ Observability is on by default: `task {{ container }}:up` also starts the stack 
 {%- else %} and shows them in Grafana
 {%- endif %}. `OBSERVABILITY_ENABLE=false` turns it off.
 
+## Staying up to date
+
+This project came from [CJ-RUST-TEMPLATES](https://github.com/cjgalvisc96/CJ-RUST-TEMPLATES) and can take its later versions:
+`task template:check` tells whether there is one and `task template:update` merges it, keeping
+your changes. `.copier-answers.yml` records the version, so never edit it by hand.
+
+`renovate.json` keeps dependencies, images and CI actions current once the
+[Renovate](https://docs.renovatebot.com/) app is enabled for the repository.
 
 ## AI-assisted development
 
 - `AGENTS.md` — the entry point AI tools read; it points into `.harness/`.
-- `.harness/` — everything an agent needs, for any model: role charters (start at
-  `.harness/README.md`), `rules/` (architecture, coding style, testing), `skills/` (adding a
-  bounded context or a use case) and `commands/` (the quality gate).
-- `.claude/` and `CLAUDE.md` — only symlinks into `.harness/`, so Claude Code finds the same files.
+- `.harness/` — everything an agent needs, for any model: `rules/`, `skills/`, `agents/`,
+  `commands/` and `hooks/` (start at `.harness/README.md`).
+- `.claude/` and `CLAUDE.md` — symlinks into `.harness/`, plus `.claude/settings.json`, which runs
+  the format hook after each edit and denies reading `.env`.

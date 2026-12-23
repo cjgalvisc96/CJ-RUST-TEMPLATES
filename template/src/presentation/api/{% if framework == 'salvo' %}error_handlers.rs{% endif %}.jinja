@@ -1,0 +1,39 @@
+//! Translates domain errors into Salvo responses.
+
+{% if auth -%}
+use salvo::{
+    Scribe,
+    http::{HeaderValue, header::WWW_AUTHENTICATE},
+    prelude::*,
+};
+{%- else -%}
+use salvo::{Scribe, prelude::*};
+{%- endif %}
+
+use crate::{
+    contexts::shared::domain::errors::DomainError, presentation::api::errors::to_http_error,
+};
+
+/// What handlers fail with: `?` turns any `DomainError` into it.
+pub(super) struct ApiError(DomainError);
+
+impl From<DomainError> for ApiError {
+    fn from(error: DomainError) -> Self {
+        Self(error)
+    }
+}
+
+impl Scribe for ApiError {
+    fn render(self, response: &mut Response) {
+        let (status, body) = to_http_error(&self.0);
+        response
+            .status_code(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR));
+{%- if auth %}
+        if status == 401 {
+            let scheme = HeaderValue::from_static("Bearer");
+            response.headers_mut().insert(WWW_AUTHENTICATE, scheme);
+        }
+{%- endif %}
+        response.render(Json(body));
+    }
+}

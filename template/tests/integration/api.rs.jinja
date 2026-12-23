@@ -14,6 +14,7 @@ use crate::support::{Api, settings, with_api, with_container};
 
 const DUMMIES: &str = "/api/v1/dummies";
 
+/// The API{{ ', called by an administrator' if authorization else ', called by a user' if auth else '' }}.
 async fn on_api(test: impl AsyncFnOnce(Api)) {
     with_container(async |container| with_api(container, test).await).await;
 }
@@ -60,21 +61,11 @@ async fn health_and_root() {
 #[tokio::test]
 async fn health_reports_a_database_that_is_down() {
     let unreachable = Settings {
-{%- if db == 'dynamo' %}
-        dynamodb_endpoint_url: "http://127.0.0.1:1".to_owned(),
-{%- else %}
         db_host: "127.0.0.1".to_owned(),
         db_port: 1,
-{%- endif %}
         ..settings()
     };
-{%- if db == 'postgres' %}
-    let container = Arc::new(ApplicationContainer::new(unreachable));
-{%- elif db == 'mongo' %}
     let container = Arc::new(ApplicationContainer::new(unreachable).unwrap());
-{%- else %}
-    let container = Arc::new(ApplicationContainer::new(unreachable).await);
-{%- endif %}
     with_api(container, async |api| {
         let health = api.get("/health").await;
         let health = json_of(health, StatusCode::SERVICE_UNAVAILABLE).await;
@@ -199,13 +190,7 @@ async fn only_the_allowed_origins_may_call_from_a_browser() {
             cors_allow_origins: origins.to_owned(),
             ..settings()
         };
-{%- if db == 'postgres' %}
-        Arc::new(ApplicationContainer::new(settings))
-{%- elif db == 'mongo' %}
         Arc::new(ApplicationContainer::new(settings).unwrap())
-{%- else %}
-        Arc::new(ApplicationContainer::new(settings).await)
-{%- endif %}
     };
     with_api(container("http://a.test, http://b.test").await, async |api| {
         let allowed = preflight(&api, "http://b.test").await;

@@ -1,0 +1,20 @@
+//! Role-based access control: a user has one role, and the role has the permissions.
+
+use crate::contexts::shared::{
+    authorization::{application::ports::Authorizer, domain::entities::Role},
+    domain::errors::DomainError,
+};
+
+pub struct RbacAuthorizer;
+
+impl Authorizer for RbacAuthorizer {
+    fn require(&self, role: Role, permission: &str) -> Result<(), DomainError> {
+        let granted = role.permissions();
+        if granted.contains(&"*") || granted.contains(&permission) {
+            return Ok(());
+        }
+        Err(DomainError::PermissionDenied(format!(
+            "The role {role} does not grant {permission}"
+        )))
+    }
+}

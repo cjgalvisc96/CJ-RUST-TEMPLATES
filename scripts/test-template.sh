@@ -7,6 +7,7 @@
 #   task test OBSERVABILITY=simple     with the simple observability setup
 #   task test OBSERVABILITY_ENGINE=datadog   with Datadog instead of the Grafana stack
 #   task test DB_MIGRATION=atlas       with Atlas migrations instead of sqlx
+#   task test AUTH=true AUTHORIZATION=true   with users and roles
 #
 # Each app needs its database: the gate starts it in a container, which is removed at the end.
 set -euo pipefail
@@ -17,7 +18,7 @@ read -r -a frameworks <<<"${FRAMEWORK:-axum actix salvo}"
 workdir="$(mktemp -d "${TMPDIR:-/tmp}/template-test.XXXXXX")"
 cleanup() {
   for app in "$workdir"/*/; do
-    [ -f "$app/Taskfile.yml" ] && (cd "$app" && task "${CONTAINER:-docker}:prune" >/dev/null 2>&1) || true
+    [ ! -f "$app/Taskfile.yml" ] || (cd "$app" && task "${CONTAINER:-docker}:prune" >/dev/null 2>&1) || true
   done
   rm -rf "$workdir"
 }
@@ -30,7 +31,8 @@ for framework in "${frameworks[@]}"; do
   # The generator's variables (OWNER, DB_NAME...) are also settings of the generated
   # app, so they must not leak into its test run.
   (cd "$workdir/demo-$framework" &&
-    env -u APP -u FRAMEWORK -u RUST_VERSION -u GIT_REPO -u DB -u DB_NAME -u DB_MIGRATION -u CONTAINER \
+    env -u APP -u FRAMEWORK -u RUST_VERSION -u GIT_REPO -u DB -u DB_NAME -u DB_MIGRATION \
+      -u AUTH -u AUTH_ENGINE -u AUTHORIZATION -u AUTHORIZATION_ENGINE -u CONTAINER \
       -u OWNER -u OBSERVABILITY -u OBSERVABILITY_ENGINE -u OUTPUT -u DEST -u DESCRIPTION -u SETUP -u TEMPLATE task check:all
     # The next app publishes its database on the same port.
     task "${CONTAINER:-docker}:down")

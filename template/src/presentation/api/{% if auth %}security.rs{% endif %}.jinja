@@ -1,0 +1,55 @@
+//! Who is calling{{ ', and whether they may' if authorization else '' }} — framework-agnostic. `extract` reads it from a request.
+
+{% if authorization -%}
+use std::sync::Arc;
+
+use crate::{
+    contexts::shared::{
+        auth::application::dto::Principal, authorization::application::ports::Authorizer,
+        domain::errors::DomainError,
+    },
+    platform::container::ApplicationContainer,
+};
+{%- else -%}
+use crate::{
+    contexts::shared::{auth::application::dto::Principal, domain::errors::DomainError},
+    platform::container::ApplicationContainer,
+};
+{%- endif %}
+
+/// The user behind the access token of a request. A handler that takes one is protected.
+pub(super) struct Caller {
+    pub(super) principal: Principal,
+{%- if authorization %}
+    authorizer: Arc<dyn Authorizer>,
+{%- endif %}
+}
+
+impl Caller {
+    /// `authorization` is the header of that name.
+    pub(super) fn identify(
+        container: &ApplicationContainer,
+        authorization: Option<&str>,
+    ) -> Result<Self, DomainError> {
+        let token = authorization
+            .and_then(|header| header.split_once(' '))
+            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+            .map(|(_, token)| token.trim())
+            .ok_or_else(|| {
+                DomainError::Unauthenticated("This route needs an access token".to_owned())
+            })?;
+        Ok(Self {
+            principal: container.auth.tokens.verify_access(token)?,
+{%- if authorization %}
+            authorizer: Arc::clone(&container.authorization.authorizer),
+{%- endif %}
+        })
+    }
+{%- if authorization %}
+
+    /// Lets through only the users whose role grants the permission.
+    pub(super) fn require(&self, permission: &str) -> Result<(), DomainError> {
+        self.authorizer.require(self.principal.role, permission)
+    }
+{%- endif %}
+}

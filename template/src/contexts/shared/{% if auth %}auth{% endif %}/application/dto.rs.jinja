@@ -1,0 +1,52 @@
+//! Inputs and outputs of the authentication use cases.
+
+{% if authorization -%}
+use crate::contexts::shared::{
+    auth::domain::entities::User, authorization::domain::entities::Role,
+};
+{%- else -%}
+use crate::contexts::shared::auth::domain::entities::User;
+{%- endif %}
+
+// Neither `Credentials` nor `TokenPair` has a `Debug`: they must never reach a log.
+pub struct Credentials {
+    pub email: String,
+    pub password: String,
+}
+
+pub struct TokenPair {
+    pub access_token: String,
+    pub refresh_token: String,
+    /// Seconds the access token lasts.
+    pub expires_in: u64,
+}
+
+/// Who is making a request, as its access token says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Principal {
+    pub user_id: String,
+{%- if authorization %}
+    pub role: Role,
+{%- endif %}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserOutput {
+    pub id: String,
+    pub email: String,
+{%- if authorization %}
+    pub role: String,
+{%- endif %}
+}
+
+impl From<&User> for UserOutput {
+    fn from(user: &User) -> Self {
+        Self {
+            id: user.id.to_string(),
+            email: user.email.clone(),
+{%- if authorization %}
+            role: user.role.to_string(),
+{%- endif %}
+        }
+    }
+}

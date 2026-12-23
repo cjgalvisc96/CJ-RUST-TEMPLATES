@@ -1,0 +1,33 @@
+//! Translates domain errors into axum responses.
+
+use axum::{
+    Json,
+    http::{{ '{StatusCode, header::WWW_AUTHENTICATE}' if auth else 'StatusCode' }},
+    response::{IntoResponse, Response},
+};
+
+use crate::{
+    contexts::shared::domain::errors::DomainError, presentation::api::errors::to_http_error,
+};
+
+/// What handlers fail with: `?` turns any `DomainError` into it.
+pub(super) struct ApiError(DomainError);
+
+impl From<DomainError> for ApiError {
+    fn from(error: DomainError) -> Self {
+        Self(error)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, body) = to_http_error(&self.0);
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+{%- if auth %}
+        if status == StatusCode::UNAUTHORIZED {
+            return (status, [(WWW_AUTHENTICATE, "Bearer")], Json(body)).into_response();
+        }
+{%- endif %}
+        (status, Json(body)).into_response()
+    }
+}

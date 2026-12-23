@@ -4,6 +4,11 @@ Requirements: [Rust](https://rustup.rs) — `rust-toolchain.toml` names the vers
 it on the first `cargo` command —, [Task](https://taskfile.dev/) and
 {{ 'Podman' if container == 'podman' else 'Docker' }}. This documentation site also needs
 [uv](https://docs.astral.sh/uv/). Run `task` to list every task.
+{%- if container == 'podman' %}
+
+`podman compose` runs a compose provider that talks to Podman through its API socket. Enable it
+once: `systemctl --user enable --now podman.socket`.
+{%- endif %}
 
 ## Everyday tasks
 
@@ -22,11 +27,11 @@ it on the first `cargo` command —, [Task](https://taskfile.dev/) and
 |------|------|----------------|
 | Unit | `tests/unit` | Domain, use cases and pure helpers with in-memory fakes — no I/O |
 | Integration | `tests/integration` | Repositories and the HTTP API against {{ db_title }} |
-| Architecture | `tests/architecture` | The layer boundaries |
+| Architecture | `tests/architecture` | The layer boundaries, and that the agent harness matches the project |
 
 Integration tests run on the **real {{ db_title }}**, so what they prove holds in production. The
 tasks start the local one (`task test:db`) by themselves; in CI (`CI` set) they expect the pipeline's
-service. Each test gets its own {{ {'postgres': 'database, migrated from scratch and', 'mongo': 'database,', 'dynamo': 'tables,'}[db] }} dropped afterwards, and calls
+service. Each test gets its own {{ 'database, migrated from scratch and' if db == 'postgres' else 'database,' }} dropped afterwards, and calls
 the API over HTTP on a free port.
 
 ```bash
@@ -47,8 +52,23 @@ task test:coverage       # fails under 95 % of lines
 | `task check:security` | cargo-deny: known vulnerabilities, licences, sources (`deny.toml`) |
 | `task check:architecture` | `tests/architecture` |
 | `task test:coverage` | nextest + cargo-llvm-cov |
+| `task check:files` | trivy: committed secrets, insecure configuration |
+| `task check:image` | trivy, on the production image |
+{%- if migrations == 'atlas' %}
+| `task atlas:check` | every change of `migrations/schema.sql` has its migration |
+{%- endif %}
+
+`task check:all` runs the first five; the others need a container engine.
 
 `check:security` reads the current advisory database, so it can start failing with no change here:
 update the crate it names (`cargo update -p <crate>`).
 
-CI (`{{ ci_file }}`) runs the same five tasks as independent jobs.
+CI (`{{ ci_file }}`) runs {{ 'them all' if git_repo == 'github' else 'all but `check:image`' ~ (' and `atlas:check`' if migrations == 'atlas' else '') }} as independent jobs, and builds these docs.
+
+## Updating from the template
+
+`task template:check` tells whether the template has a newer version. `task template:update`
+merges it into the project: it compares the template version you have with the new one and applies
+only the difference, so your own changes stay. Where both changed the same lines it leaves
+conflict markers, as git does. Run it on a clean working tree, then review, run
+`task check:all` and commit.

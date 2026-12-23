@@ -1,0 +1,62 @@
+//! The user — pure Rust.
+
+{% if authorization -%}
+use crate::contexts::shared::{
+    authorization::domain::entities::Role,
+    domain::{
+        entities::{Entity, EntityId},
+        errors::DomainError,
+    },
+};
+{%- else -%}
+use crate::contexts::shared::domain::{
+    entities::{Entity, EntityId},
+    errors::DomainError,
+};
+{%- endif %}
+
+/// Identity of a user: `user-<uuid>`.
+pub type UserId = EntityId<User>;
+
+// No `Debug`: the password hash stays out of the logs.
+#[derive(Clone)]
+pub struct User {
+    pub id: UserId,
+    pub email: String,
+    pub password_hash: String,
+{%- if authorization %}
+    pub role: Role,
+{%- endif %}
+}
+
+impl Entity for User {
+    const PREFIX: &'static str = "user";
+}
+
+impl User {
+    pub fn register(email: &str, password_hash: String) -> Result<Self, DomainError> {
+        Ok(Self {
+            id: UserId::generate(),
+            email: normalise_email(email)?,
+            password_hash,
+{%- if authorization %}
+            role: Role::Member,
+{%- endif %}
+        })
+    }
+}
+
+/// One spelling per address, so nobody registers twice by changing its case.
+pub fn normalise_email(email: &str) -> Result<String, DomainError> {
+    let email = email.trim().to_lowercase();
+    let is_valid = email.len() <= 254
+        && !email.contains(char::is_whitespace)
+        && email.split_once('@').is_some_and(|(name, host)| {
+            let host = host.rsplit_once('.').filter(|_| !host.contains('@'));
+            !name.is_empty() && host.is_some_and(|(name, top)| !name.is_empty() && !top.is_empty())
+        });
+    if !is_valid {
+        return Err(DomainError::Validation("Invalid email address".to_owned()));
+    }
+    Ok(email)
+}

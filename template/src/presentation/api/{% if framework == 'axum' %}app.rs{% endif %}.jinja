@@ -63,6 +63,9 @@ fn router(container: AppState) -> Router {
             "/docs/{*file}",
             get(|Path(file): Path<String>| async move { swagger(&file) }),
         )
+{%- if auth %}
+        .nest("/api/v1/auth", v1::auth::routes::router())
+{%- endif %}
         .nest("/api/v1/dummies", v1::dummy::routes::router())
         .layer(cors(&container.settings))
         .layer(CatchPanicLayer::new())

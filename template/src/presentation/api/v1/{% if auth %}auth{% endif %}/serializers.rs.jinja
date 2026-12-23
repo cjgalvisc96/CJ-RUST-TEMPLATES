@@ -1,0 +1,95 @@
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use validator::Validate;
+
+use crate::contexts::shared::auth::application::dto::{Credentials, TokenPair, UserOutput};
+
+// No `Debug` on what holds a password or a token. The messages replace the default ones, which
+// would repeat the rejected password in the response.
+#[derive(Deserialize, ToSchema, Validate)]
+pub struct LogInRequest {
+    #[validate(length(max = 254))]
+    #[schema(max_length = 254, example = "ana@example.com")]
+    pub email: String,
+    #[validate(length(max = 128, message = "use 128 characters or fewer"))]
+    #[schema(max_length = 128, example = "correct horse battery")]
+    pub password: String,
+}
+
+impl From<LogInRequest> for Credentials {
+    fn from(request: LogInRequest) -> Self {
+        Self {
+            email: request.email,
+            password: request.password,
+        }
+    }
+}
+
+#[derive(Deserialize, ToSchema, Validate)]
+pub struct RegisterRequest {
+    #[validate(length(max = 254))]
+    #[schema(max_length = 254, example = "ana@example.com")]
+    pub email: String,
+    /// Length is what makes a password strong; the maximum bounds the cost of hashing it.
+    #[validate(length(min = 12, max = 128, message = "use between 12 and 128 characters"))]
+    #[schema(min_length = 12, max_length = 128, example = "correct horse battery")]
+    pub password: String,
+}
+
+impl From<RegisterRequest> for Credentials {
+    fn from(request: RegisterRequest) -> Self {
+        Self {
+            email: request.email,
+            password: request.password,
+        }
+    }
+}
+
+#[derive(Deserialize, ToSchema, Validate)]
+pub struct RefreshRequest {
+    pub refresh_token: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct TokenResponse {
+    pub access_token: String,
+    pub refresh_token: String,
+    #[schema(value_type = String, example = "bearer")]
+    pub token_type: &'static str,
+    /// Seconds the access token lasts.
+    pub expires_in: u64,
+}
+
+impl From<TokenPair> for TokenResponse {
+    fn from(tokens: TokenPair) -> Self {
+        Self {
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            token_type: "bearer",
+            expires_in: tokens.expires_in,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct UserResponse {
+    #[schema(example = "user-3f2a9c1e-5b7d-4e8a-9c0b-1d2e3f4a5b6c")]
+    pub id: String,
+    pub email: String,
+{%- if authorization %}
+    #[schema(example = "member")]
+    pub role: String,
+{%- endif %}
+}
+
+impl From<UserOutput> for UserResponse {
+    fn from(output: UserOutput) -> Self {
+        Self {
+            id: output.id,
+            email: output.email,
+{%- if authorization %}
+            role: output.role,
+{%- endif %}
+        }
+    }
+}

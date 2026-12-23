@@ -56,6 +56,9 @@ fn service(container: Arc<ApplicationContainer>) -> Service {
 {%- endif %}
         .push(Router::with_path(OPENAPI_PATH).get(openapi))
         .push(Router::with_path("docs/{**file}").get(swagger))
+{%- if auth %}
+        .push(Router::with_path("api/v1").push(v1::auth::routes::router()))
+{%- endif %}
         .push(Router::with_path("api/v1").push(v1::dummy::routes::router()));
     Service::new(router)
         // Outermost, so it sees the final status of every request.

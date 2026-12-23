@@ -1,35 +1,41 @@
-//! Gives every test {{ 'its own tables' if db == 'dynamo' else 'its own database' }}, and the API on a real port.
+//! Gives every test its own database, and the API on a real port.
 
 use std::{net::TcpListener, panic::AssertUnwindSafe, sync::Arc, thread};
 
+use config::Environment;
 use futures_util::FutureExt;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use {{ module_name }}::{
-{%- if db == 'dynamo' %}
-    contexts::dummy::infrastructure::repositories::DUMMIES_TABLE,
+{%- if auth %}
+    contexts::shared::{ {{- 'auth::domain::entities::User, authorization::domain::entities::Role' if authorization else 'auth::domain::entities::User' }}},
 {%- endif %}
     platform::{config::Settings, container::ApplicationContainer},
     presentation::api::app::serve,
 };
 
-/// The settings the application uses: the environment, then `.env`.
+/// The settings the application uses: the environment, then `.env`. Tests are always a local run,
+/// whatever environment `.env` describes.
 pub(crate) fn settings() -> Settings {
     dotenvy::dotenv().ok();
-    Settings::from_env().unwrap()
+    let local = ("OWNER".to_owned(), "local".to_owned());
+    let variables = std::env::vars().filter(|(name, _)| name != "OWNER");
+    let source = Environment::default().source(Some(variables.chain([local]).collect()));
+    Settings::from_source(source).unwrap()
 }
 {% if db == 'postgres' %}
 /// Run `test` on a throwaway, migrated database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
-    let admin = ApplicationContainer::new(settings());
+    let admin = ApplicationContainer::new(settings()).unwrap();
     let name = format!("test_{}", Uuid::new_v4().simple());
     execute(&admin, format!("CREATE DATABASE {name}")).await;
 
-    let container = Arc::new(ApplicationContainer::new(Settings {
+    let container = ApplicationContainer::new(Settings {
         db_name: name.clone(),
         ..settings()
-    }));
+    });
+    let container = Arc::new(container.unwrap());
     let outcome = AssertUnwindSafe(async {
         migrate(&container).await;
         test(Arc::clone(&container)).await;
@@ -92,32 +98,6 @@ pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContain
     }
     dropped.expect("MongoDB is not reachable — task test:db starts it");
 }
-{%- else %}
-/// Run `test` on its own tables, behind a unique prefix. Never on AWS: without
-/// `DYNAMODB_ENDPOINT_URL` it falls back to the local endpoint.
-pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
-    let mut settings = settings();
-    if settings.dynamodb_endpoint_url.is_empty() {
-        settings.dynamodb_endpoint_url = "http://localhost:8100".to_owned();
-    }
-    settings.dynamodb_table_prefix = format!("test-{}-", Uuid::new_v4());
-    let container = Arc::new(ApplicationContainer::new(settings).await);
-    container
-        .ensure_tables()
-        .await
-        .expect("DynamoDB Local is not reachable — task test:db starts it");
-    let outcome = AssertUnwindSafe(test(Arc::clone(&container)))
-        .catch_unwind()
-        .await;
-
-    let database = &container.shared.database;
-    let table = database.table(DUMMIES_TABLE);
-    let delete = database.client().delete_table().table_name(table);
-    delete.send().await.unwrap();
-    if let Err(panic) = outcome {
-        std::panic::resume_unwind(panic);
-    }
-}
 {%- endif %}
 
 /// A client of the API under test.
@@ -136,6 +116,11 @@ impl Api {
 pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl AsyncFnOnce(Api)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+{%- if auth %}
+    let http = authenticated(&container);
+{%- else %}
+    let http = reqwest::Client::new();
+{%- endif %}
     let (stop, stopped) = oneshot::channel::<()>();
     let server = thread::spawn(move || {
         let shutdown = async { drop(stopped.await) };
@@ -143,13 +128,24 @@ pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl As
             .unwrap()
             .block_on(serve(listener, container, shutdown))
     });
-    test(Api {
-        http: reqwest::Client::new(),
-        base,
-    })
-    .await;
+    test(Api { http, base }).await;
     stop.send(()).unwrap();
     tokio::task::spawn_blocking(move || server.join().unwrap().unwrap())
         .await
         .unwrap();
 }
+{%- if auth %}
+
+/// A client that sends the token of {{ 'an administrator' if authorization else 'a user' }} unless the request brings its own.
+fn authenticated(container: &ApplicationContainer) -> reqwest::Client {
+    let {{ 'mut ' if authorization else '' }}user = User::register("tests@example.com", String::new()).unwrap();
+{%- if authorization %}
+    user.role = Role::Admin;
+{%- endif %}
+    let tokens = container.auth.tokens.issue(&user).unwrap();
+    let header = format!("Bearer {}", tokens.access_token).parse().unwrap();
+    let headers = [(reqwest::header::AUTHORIZATION, header)].into_iter().collect();
+    let client = reqwest::Client::builder().default_headers(headers);
+    client.build().unwrap()
+}
+{%- endif %}

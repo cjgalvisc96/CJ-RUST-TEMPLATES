@@ -4,8 +4,8 @@
 #
 #   task create-app APP=my-app [FRAMEWORK=axum|actix|salvo]
 #
-# Optional: RUST_VERSION=<1.x[.y]>  GIT_REPO=github|gitlab  DB=<database>
-#           DB_MIGRATION=sqlx|atlas
+# Optional: RUST_VERSION=<1.x[.y]>  GIT_REPO=github|gitlab  DB=postgres|mongo
+#           DB_MIGRATION=sqlx|atlas  AUTH=true|false  AUTHORIZATION=true|false
 #           CONTAINER=docker|podman  OWNER=local|dev|prod  OBSERVABILITY=simple|complete
 #           OBSERVABILITY_ENGINE=grafana|datadog
 #           OUTPUT=<parent dir> | DEST=<project dir>
@@ -29,6 +29,10 @@ observability="$(printf '%s' "${OBSERVABILITY:-}" | tr '[:upper:]' '[:lower:]')"
 observability_engine="$(printf '%s' "${OBSERVABILITY_ENGINE:-}" | tr '[:upper:]' '[:lower:]')"
 db_name="${DB_NAME:-}"
 db_migration="$(printf '%s' "${DB_MIGRATION:-}" | tr '[:upper:]' '[:lower:]')"
+auth="$(printf '%s' "${AUTH:-}" | tr '[:upper:]' '[:lower:]')"
+auth_engine="$(printf '%s' "${AUTH_ENGINE:-}" | tr '[:upper:]' '[:lower:]')"
+authorization="$(printf '%s' "${AUTHORIZATION:-}" | tr '[:upper:]' '[:lower:]')"
+authorization_engine="$(printf '%s' "${AUTHORIZATION_ENGINE:-}" | tr '[:upper:]' '[:lower:]')"
 # The published template by default; TEMPLATE=local renders this checkout as it
 # is on disk (uncommitted changes included).
 template="${TEMPLATE:-$TEMPLATE_URL}"
@@ -37,8 +41,8 @@ export SETUP="${SETUP:-true}"
 usage() {
   cat <<USAGE
 Usage: task create-app APP=<name> [FRAMEWORK=<framework>] [RUST_VERSION=<version>]
-                       [GIT_REPO=github|gitlab] [DB=postgres|mongo|dynamo] [DB_NAME=<name>]
-                       [DB_MIGRATION=sqlx|atlas]
+                       [GIT_REPO=github|gitlab] [DB=postgres|mongo] [DB_NAME=<name>]
+                       [DB_MIGRATION=sqlx|atlas] [AUTH=true|false] [AUTHORIZATION=true|false]
                        [CONTAINER=docker|podman] [OWNER=local|dev|prod]
                        [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog]
                        [OUTPUT=<dir> | DEST=<dir>]
@@ -48,9 +52,13 @@ Usage: task create-app APP=<name> [FRAMEWORK=<framework>] [RUST_VERSION=<version
   FRAMEWORK       ${FRAMEWORKS// / | } (default: axum)
   RUST_VERSION    Rust version, 1.95 or newer, as 1.x or 1.x.y (default: 1.100.1)
   GIT_REPO        github | gitlab: which CI pipeline to generate (default: gitlab)
-  DB              postgres | mongo | dynamo (default: postgres)
-  DB_NAME         Database name (default: APP with underscores; unused by dynamo)
+  DB              postgres | mongo (default: postgres)
+  DB_NAME         Database name (default: APP with underscores)
   DB_MIGRATION    sqlx | atlas: migration tool for PostgreSQL (default: sqlx)
+  AUTH            true | false: users, registration and login (default: false)
+  AUTH_ENGINE     jwt (default: jwt)
+  AUTHORIZATION   true | false: what each user may do; needs AUTH=true (default: false)
+  AUTHORIZATION_ENGINE  rbac (default: rbac)
   CONTAINER       docker | podman: engine used by the local stack (default: docker)
   OWNER           local | dev | prod: the environment (default: local)
   OBSERVABILITY   simple | complete: HTTP traces and metrics, or also database spans,
@@ -81,16 +89,33 @@ case "$git_repo" in
   *) die "unknown GIT_REPO '$git_repo' (choose one of: github, gitlab)" ;;
 esac
 case "$db" in
-  ""|postgres|mongo|dynamo) ;;
+  ""|postgres|mongo) ;;
   postgresql) db=postgres ;;
   mongodb) db=mongo ;;
-  dynamodb) db=dynamo ;;
-  *) die "unknown DB '$db' (choose one of: postgres, mongo, dynamo)" ;;
+  *) die "unknown DB '$db' (choose one of: postgres, mongo)" ;;
 esac
 case "$db_migration" in
   ""|sqlx|atlas) ;;
   *) die "unknown DB_MIGRATION '$db_migration' (choose one of: sqlx, atlas)" ;;
 esac
+case "$auth" in
+  ""|true|false) ;;
+  *) die "unknown AUTH '$auth' (choose one of: true, false)" ;;
+esac
+case "$auth_engine" in
+  ""|jwt) ;;
+  *) die "unknown AUTH_ENGINE '$auth_engine' (choose one of: jwt)" ;;
+esac
+case "$authorization" in
+  ""|true|false) ;;
+  *) die "unknown AUTHORIZATION '$authorization' (choose one of: true, false)" ;;
+esac
+case "$authorization_engine" in
+  ""|rbac) ;;
+  *) die "unknown AUTHORIZATION_ENGINE '$authorization_engine' (choose one of: rbac)" ;;
+esac
+[ "$authorization" != true ] || [ "$auth" = true ] \
+  || die "AUTHORIZATION=true needs AUTH=true: permissions belong to a user"
 case "$owner" in
   ""|local|dev|prod) ;;
   *) die "unknown OWNER '$owner' (choose one of: local, dev, prod)" ;;
@@ -147,6 +172,10 @@ answers=(-d "app_name=$app" -d "framework=$framework")
 [ -z "$observability_engine" ] || answers+=(-d "observability_engine=$observability_engine")
 [ -z "$db_name" ] || answers+=(-d "db_name=$db_name")
 [ -z "$db_migration" ] || answers+=(-d "db_migration=$db_migration")
+[ -z "$auth" ] || answers+=(-d "auth=$auth")
+[ -z "$auth_engine" ] || answers+=(-d "auth_engine=$auth_engine")
+[ -z "$authorization" ] || answers+=(-d "authorization=$authorization")
+[ -z "$authorization_engine" ] || answers+=(-d "authorization_engine=$authorization_engine")
 author_name="$(git config --get user.name 2>/dev/null || true)"
 author_email="$(git config --get user.email 2>/dev/null || true)"
 [ -z "$author_name" ] || answers+=(-d "author_name=$author_name")
@@ -163,5 +192,6 @@ echo "Next:"
 echo "  cd $dest"
 echo "  task env:create   # install the cargo tools (once per machine), dependencies and .env"
 echo "  task check:all    # lint, types, dead code, security, tests + coverage, architecture"
+case "$owner" in ""|local) ;; *) echo "  # set real secrets in .env: OWNER=$owner refuses the default ones" ;; esac
 echo "  task ${container:-docker}:up    # the database and the API on http://localhost:8000"
-echo "  task              # every task"
+echo "  task help"

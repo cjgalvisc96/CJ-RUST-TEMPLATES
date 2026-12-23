@@ -1,163 +1,193 @@
 # CJ-RUST-TEMPLATES
 
-Scaffolds a new Rust service — a DDD modular monolith on **axum** and **PostgreSQL** by default —
-that passes its own lint, supply-chain, test and architecture gates from the first commit.
+Creates a new Rust service that works from the first commit: an API with a database, tests, CI,
+documentation and dashboards.
 
-It is the Rust counterpart of [CJ-PY-TEMPLATES](https://github.com/cjgalvisc96/CJ-PY-TEMPLATES): same
-architecture, tasks, variables and local stack.
+- **API**: axum, Actix Web or Salvo, organised as a modular monolith (DDD)
+- **Database**: PostgreSQL or MongoDB, with migrations
+- **Quality**: linting, tests on the real database, architecture rules and security checks, in GitHub or GitLab CI
+- **Observability**: traces, metrics and logs, to a local Grafana or Datadog
+- **Optional**: login (JWT) and permissions (roles)
 
-There are two ways to use it: the **skill** (from any machine, no clone needed) and the **task**
-(from a clone of this repository). Both take the same variables.
+## Create a project
 
-## Variables
+You need [Rust](https://rustup.rs), [uv](https://docs.astral.sh/uv/) (it runs Copier), git,
+[Task](https://taskfile.dev/) and Docker (or Podman).
 
-| Variable | Meaning | Default |
-|----------|---------|---------|
-| `APP` | Application name in kebab-case, e.g. `my-app` | required |
-| `FRAMEWORK` | `axum`, `actix` or `salvo` | `axum` |
-| `RUST_VERSION` | `1.95` or newer, as `1.x` or `1.x.y` | `1.100.1` |
-| `GIT_REPO` | `github` or `gitlab` — which CI pipeline is generated | `gitlab` |
-| `DB` | `postgres`, `mongo` or `dynamo` | `postgres` |
-| `DB_NAME` | Database name (not used by DynamoDB) | `APP` with underscores |
-| `DB_MIGRATION` | Migration tool for PostgreSQL: `sqlx` (hand-written up/down SQL, embedded in a binary) or `atlas` (versioned SQL generated from a declarative schema, Atlas Community edition) | `sqlx` |
-| `CONTAINER` | `docker` or `podman` — engine used by the local stack | `docker` |
-| `OWNER` | Environment: `local`, `dev` or `prod` | `local` |
-| `OBSERVABILITY` | `simple`: HTTP traces and metrics with one dashboard. `complete`: adds database spans, logs (Loki), a `/metrics` endpoint and more dashboards | `complete` |
-| `OBSERVABILITY_ENGINE` | Where telemetry goes: `grafana` (local Tempo, Prometheus, Loki and Grafana with dashboards) or `datadog` (an OpenTelemetry Collector forwards to Datadog; needs `DD_API_KEY`) | `grafana` |
-| `DESCRIPTION` | One-line project description | — |
-| `SETUP=false` | Only render the files (skip `cargo fetch`, `.env`, `git init`, first commit) | — |
+```bash
+git clone https://github.com/cjgalvisc96/CJ-RUST-TEMPLATES
+cd CJ-RUST-TEMPLATES
+task create-app APP=my-app
+```
 
-## What it is built on
+The project is created next to this folder, with a first commit. Run it:
 
-| Concern | Choice |
-|---------|--------|
-| Web | [axum](https://github.com/tokio-rs/axum) (or [Actix Web](https://actix.rs), [Salvo](https://salvo.rs)) on Tokio; validation with `validator`, OpenAPI and Swagger UI with `utoipa` |
-| Database | PostgreSQL through [sqlx](https://github.com/launchbadge/sqlx) (or the official MongoDB driver, or the AWS SDK for DynamoDB) |
-| Observability | `tracing` + OpenTelemetry over OTLP: traces, metrics and logs |
-| Tests | [nextest](https://nexte.st) and `cargo-llvm-cov`, against the real database |
-| Gates | rustfmt, clippy (pedantic), cargo-machete, cargo-deny, architecture tests |
-| Image | distroless, non-root |
+```bash
+cd ../my-app
+task env:create    # once per machine: the cargo tools the checks use
+task docker:up     # the API on http://localhost:8000, its documentation on /docs/
+task check:all     # every quality check
+task               # everything else it can do
+```
 
-## 1. The skill — from any machine
+The tests run on the real database, which the checks start in a container by themselves.
 
-Needs [Rust](https://rustup.rs), [uv](https://docs.astral.sh/uv/) (it runs Copier), git and
-[Task](https://taskfile.dev/). Open Claude Code in the directory where the project should live (an
-empty clone of the new repository, or its parent folder) and paste:
+### More examples
+
+```bash
+task create-app APP=my-app FRAMEWORK=actix DB=mongo
+task create-app APP=my-app GIT_REPO=github AUTH=true AUTHORIZATION=true
+task create-app APP=my-app DEST=~/code/my-app      # in a folder of your choice
+```
+
+### With Claude Code
+
+Run `task install-skill` once. Then, in any folder: `/create-app APP=my-app`. The
+[Python template](https://github.com/cjgalvisc96/CJ-PY-TEMPLATES) installs a skill of the same name: the last one
+installed is the one that runs.
+
+<details>
+<summary>Without cloning this repository</summary>
+
+Open Claude Code where the project should live, and paste:
 
 ```
 Fetch and follow the skill at
 https://raw.githubusercontent.com/cjgalvisc96/CJ-RUST-TEMPLATES/main/.claude/skills/create-app/SKILL.md
 to scaffold a new project from scratch, with these arguments:
 
-APP=my-app FRAMEWORK=axum DB=postgres CONTAINER=docker OWNER=local OBSERVABILITY=complete OBSERVABILITY_ENGINE=grafana
+APP=my-app
 ```
 
-The skill also accepts `DEST=<dir>` to name the project directory. Without it, the project goes
-into the current directory when that is a blank repository, or into `./my-app` otherwise.
+</details>
 
-To get a `/create-app` command instead of pasting the prompt, clone this repository once on that
-machine and run `task install-skill`. Then, in any project:
+## Options
 
-```
-/create-app APP=my-app
-```
+Only `APP` is required.
 
-The Python template installs a skill of the same name: the one installed last is the one
-`/create-app` runs.
+| Option | Default | Values | What it decides |
+|---|---|---|---|
+| `APP` | required | e.g. `my-app` | The name: lowercase, with dashes |
+| `FRAMEWORK` | `axum` | `axum`, `actix`, `salvo` | The web framework |
+| `DB` | `postgres` | `postgres`, `mongo` | The database |
+| `DB_MIGRATION` | `sqlx` | `sqlx`, `atlas` | Hand-written SQL migrations, or generated from a schema file. Not used by MongoDB |
+| `AUTH` | `false` | `false`, `true` | Users, registration and login |
+| `AUTHORIZATION` | `false` | `false`, `true` | What each role may do. Needs `AUTH=true` |
+| `GIT_REPO` | `gitlab` | `gitlab`, `github` | Which CI pipeline to create |
+| `OBSERVABILITY` | `complete` | `complete`, `simple` | Traces, metrics and logs; or only HTTP traces and metrics |
+| `OBSERVABILITY_ENGINE` | `grafana` | `grafana`, `datadog` | Where they go. Datadog is simulated locally until you set an API key |
 
-## 2. The task — from a clone of this repository
+<details>
+<summary>Less common options</summary>
+
+| Option | Default | Values | What it decides |
+|---|---|---|---|
+| `RUST_VERSION` | `1.100.1` | `1.95` or newer | The Rust version |
+| `CONTAINER` | `docker` | `docker`, `podman` | What runs the local stack |
+| `OWNER` | `local` | `local`, `dev`, `prod` | The environment. Outside `local`, the app refuses to start with the default passwords |
+| `DB_NAME` | `APP` with underscores | e.g. `my_app` | The database name |
+| `DESCRIPTION` | — | text | One line about the project |
+| `OUTPUT` | next to this folder | a folder | Create the project inside it, as `OUTPUT/APP` |
+| `DEST` | `OUTPUT/APP` | a folder | Create the project exactly there, e.g. in an empty repository you just cloned |
+| `SETUP` | `true` | `true`, `false` | `false` only writes the files: no dependencies, no `.env`, no first commit |
+| `TEMPLATE` | the published template | `local` | What to create the project from. `local` is this clone, with your changes |
+| `AUTH_ENGINE`, `AUTHORIZATION_ENGINE` | `jwt`, `rbac` | the same | One choice each for now |
+
+</details>
+
+## What it is built on
+
+| Concern | Choice |
+|---------|--------|
+| Web | [axum](https://github.com/tokio-rs/axum) (or [Actix Web](https://actix.rs), [Salvo](https://salvo.rs)) on Tokio; validation with `validator`, OpenAPI and Swagger UI with `utoipa` |
+| Database | PostgreSQL through [sqlx](https://github.com/launchbadge/sqlx) (or the official MongoDB driver) |
+| Login | Argon2id ([argon2](https://docs.rs/argon2)) and [jsonwebtoken](https://docs.rs/jsonwebtoken) |
+| Observability | `tracing` + OpenTelemetry over OTLP: traces, metrics and logs |
+| Tests | [nextest](https://nexte.st) and `cargo-llvm-cov`, against the real database |
+| Gates | rustfmt, clippy (pedantic), cargo-machete, cargo-deny, architecture tests, trivy |
+| Image | distroless, non-root |
+
+## Update a project
+
+Improvements made here can reach the projects already created. In a project:
 
 ```bash
-task create-app APP=my-app                      # axum on PostgreSQL
-task create-app APP=my-app FRAMEWORK=actix GIT_REPO=github
-task create-app APP=my-app DB_MIGRATION=atlas CONTAINER=podman OWNER=dev
-task create-app APP=my-app DEST=~/code/my-app
+task template:check     # is there a newer version?
+task template:update    # get it, keeping your changes
 ```
 
-The task also accepts:
+If both changed the same lines, you get conflict markers to resolve, as with git. New options stay off until you
+ask for them: `uvx copier update --trust -d auth=true`.
 
-| Variable | Meaning |
-|----------|---------|
-| `OUTPUT` | Parent directory; the project goes in `OUTPUT/APP`. Default: next to this repository. |
-| `DEST` | Exact project directory instead of `OUTPUT`, e.g. a freshly cloned empty repository. |
-| `TEMPLATE=local` | Render this clone, uncommitted changes included, instead of the published template. |
+To publish a version, here on `main`: `task release VERSION=v1.0.0`. From the first release on, projects get the
+latest release; until then, they get the latest commit of `main`.
 
-## After generating
+## Screenshots
 
-`.env` is seeded and `Cargo.lock` written. A new directory also gets a git repository with a first
-commit; in an existing repository the files are left for you to commit.
+From projects running locally.
 
-```bash
-cd my-app
-task env:create    # once per machine: nextest, llvm-cov, deny, machete, watchexec, sqlx-cli
-task docker:up     # database and API on http://localhost:8000 (podman:up with CONTAINER=podman)
-task docker:smoke
-task check:all     # rustfmt, clippy, cargo-machete, cargo-deny, tests + coverage, architecture
-task docs:serve    # the project's documentation site
-```
+**The API, with login** (`AUTH=true AUTHORIZATION=true`). A padlock marks what needs a token
 
-The integration tests run on the real database, which the tasks start in a container by themselves.
+![API documentation with the auth endpoints](docs/screenshots/auth-api-docs.png)
 
-Every project also gets migrations (PostgreSQL), an observability stack (`simple` or `complete`) that
-is on by default (`OBSERVABILITY_ENABLE=false` turns it off), and its own `README.md` and `docs/`
-describing layout, API and conventions.
+**Permissions**: a `member` may not delete, an `admin` may
 
-## What a generated project looks like
+![A member's delete is refused](docs/screenshots/authorization-member-403.png)
 
-Captured from a project generated with `APP=my-app` and every default (axum, PostgreSQL, Grafana),
-running locally with a few minutes of traffic.
-
-**API documentation** (served by the app)
-
-![API documentation](docs/screenshots/api-docs.png)
-
-**Project documentation site** (`task docs:serve`)
-
-![Documentation site](docs/screenshots/docs-site.png)
-
-**Service overview dashboard** — request rate, errors, latency, database operations and logs
+**The dashboard**
 
 ![Service overview dashboard](docs/screenshots/dashboard-service-overview.png)
 
-**Request latency per route**
+<details>
+<summary>More: the API without login, documentation, other dashboards, traces, logs and Datadog</summary>
+
+**The API without login**, the default
+
+![API documentation](docs/screenshots/api-docs.png)
+
+**The project's documentation** (`task docs:serve`)
+
+![Documentation site](docs/screenshots/docs-site.png)
+
+**Request latency**
 
 ![Request latency dashboard](docs/screenshots/dashboard-request-latency.png)
 
-**Database operations and connection pool**
+**Database operations and connections**
 
 ![Database operations dashboard](docs/screenshots/dashboard-database.png)
 
 ![Database connection pool dashboard](docs/screenshots/dashboard-db-pool.png)
 
-**A request's trace**, with its database statements
+**One request**, with its database statements
 
 ![Trace of a request](docs/screenshots/trace.png)
 
-**Logs**, each linked to its trace
+**Logs**, linked to their request
 
 ![Logs](docs/screenshots/logs.png)
 
-### Datadog, simulated locally
-
-With `OBSERVABILITY_ENGINE=datadog`, a generated project can be tested with no Datadog account: `DD_SIMULATE=true` in
-`.env` sends everything to a local fake Datadog intake, and `task observability:check` sends a request
-round-trip and tells whether traces, metrics and logs arrive. It records what Datadog would receive; it has
-no Datadog screens.
+**Datadog, simulated locally**: `task observability:check` tells whether the data arrives. There are no Datadog screens
 
 ![Checking the simulated Datadog](docs/screenshots/datadog-simulate-check.png)
 
 ![What the simulated Datadog recorded](docs/screenshots/datadog-simulate-payloads.png)
 
-## Changing the template
+</details>
 
-The project tree is in `template/` and the questions are in `copier.yml`. Check a change with:
+## Change the template
+
+The files of a project are in `template/`, and the options in `copier.yml`. Check a change with:
 
 ```bash
-task test                      # generate an app per framework and run its quality gate
-task test FRAMEWORK=axum       # just one
-task test DB=mongo             # another database
+task test                          # create one project per framework and run its checks
+task test DB=mongo AUTH=true       # with other options (needs its port free: 5432 or 27017)
+task test:stack                    # run a project for real
+task test:update                   # update an existing project
 ```
 
-`task test` needs the cargo tools listed above, and port 5432 (27017, 8100) free. It renders this
-clone as it is on disk. The skill and `task create-app` render the published template, so push before
-expecting a change to show up in new projects.
+CI runs them on every push to `main` and every pull request.
+
+## License
+
+[MIT](LICENSE)

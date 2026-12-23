@@ -5,6 +5,9 @@
 _min_copier_version: "9.5.0"
 _subdirectory: template
 _templates_suffix: .jinja
+# Each project records its answers and the template version it came from, which is what lets
+# `task template:update` bring later versions of this template into it.
+_answers_file: .copier-answers.yml
 # .claude/ and CLAUDE.md are symlinks into .harness/ and must stay links.
 _preserve_symlinks: true
 
@@ -63,7 +66,7 @@ module_name:
   validator: >-
     {% if not (module_name | regex_search('^[a-z][a-z0-9_]*$')) %}
     Must be a valid lowercase Rust identifier.
-    {% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'chrono', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn'] %}
+    {% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'argon2', 'jiff', 'jsonwebtoken', 'regex', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn'] %}
     "{{ module_name }}" is a Rust keyword or a crate this project depends on — pick another name.
     {% endif %}
 
@@ -73,12 +76,11 @@ db:
   choices:
     PostgreSQL: postgres
     MongoDB: mongo
-    Amazon DynamoDB: dynamo
   default: postgres
 
 db_name:
   type: str
-  help: Database name (not used by DynamoDB)
+  help: Database name
   default: "{{ module_name }}"
   validator: >-
     {% if not (db_name | regex_search('^[a-z][a-z0-9_]*$')) %}
@@ -94,6 +96,33 @@ db_migration:
     sqlx: sqlx
     Atlas: atlas
   default: sqlx
+
+auth:
+  type: bool
+  help: Authentication — users, registration, login and the check of who is calling
+  default: false
+
+auth_engine:
+  type: str
+  help: How a user proves who they are on each request
+  choices:
+    JWT (signed access and refresh tokens): jwt
+  default: jwt
+  when: "{{ auth }}"
+
+authorization:
+  type: bool
+  help: Authorization — what each user may do
+  default: false
+  when: "{{ auth }}"
+
+authorization_engine:
+  type: str
+  help: How permissions are given
+  choices:
+    RBAC (roles with permissions): rbac
+  default: rbac
+  when: "{{ authorization }}"
 
 container:
   type: str
@@ -173,19 +202,19 @@ rust_minor:
 db_title:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB', 'dynamo': 'DynamoDB'}[db] }}"
+  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB'}[db] }}"
 
 db_port:
   type: str
   when: false
-  default: "{{ {'postgres': '5432', 'mongo': '27017', 'dynamo': '8000'}[db] }}"
+  default: "{{ {'postgres': '5432', 'mongo': '27017'}[db] }}"
 
 # How the schema reaches the database: sqlx migrations or versioned SQL applied by Atlas
-# (PostgreSQL, chosen with db_migration), a table-creation binary, or nothing at all.
+# (PostgreSQL, chosen with db_migration), or nothing at all.
 migrations:
   type: str
   when: false
-  default: "{{ {'postgres': db_migration, 'mongo': 'none', 'dynamo': 'init'}[db] }}"
+  default: "{{ {'postgres': db_migration, 'mongo': 'none'}[db] }}"
 
 # Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
 obs_stack:
@@ -206,7 +235,7 @@ container_file:
 repository_struct:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgresDummyRepository', 'mongo': 'MongoDummyRepository', 'dynamo': 'DynamoDummyRepository'}[db] }}"
+  default: "{{ {'postgres': 'PostgresDummyRepository', 'mongo': 'MongoDummyRepository'}[db] }}"
 
 ci_file:
   type: str

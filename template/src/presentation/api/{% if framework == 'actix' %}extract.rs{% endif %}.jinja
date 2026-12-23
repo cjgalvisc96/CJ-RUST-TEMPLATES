@@ -1,0 +1,70 @@
+//! Extractors that validate, and fail like every other error of the API.
+
+use std::{
+    future::{Ready, ready},
+    pin::Pin,
+};
+
+use actix_web::{Error, FromRequest, HttpRequest, dev::Payload, {{ 'http::header::AUTHORIZATION, ' if auth else '' }}web::Bytes};
+use serde::de::DeserializeOwned;
+use validator::Validate;
+
+{% if auth -%}
+use crate::contexts::shared::domain::errors::DomainError;
+{% endif -%}
+use crate::presentation::api::{
+{%- if auth %}
+    app::AppState,
+{%- endif %}
+    error_handlers::ApiError,
+{%- if auth %}
+    security::Caller,
+{%- endif %}
+    validation::{from_json, from_query},
+};
+
+/// A validated JSON body.
+pub(super) struct ValidJson<T>(pub T);
+
+impl<T: DeserializeOwned + Validate> FromRequest for ValidJson<T> {
+    type Error = Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self, Error>>>>;
+
+    fn from_request(request: &HttpRequest, payload: &mut Payload) -> Self::Future {
+        let body = Bytes::from_request(request, payload);
+        Box::pin(async move { Ok(Self(from_json(&body.await?).map_err(ApiError::from)?)) })
+    }
+}
+
+/// Validated query parameters.
+pub(super) struct ValidQuery<T>(pub T);
+
+impl<T: DeserializeOwned + Validate> FromRequest for ValidQuery<T> {
+    type Error = ApiError;
+    type Future = Ready<Result<Self, ApiError>>;
+
+    fn from_request(request: &HttpRequest, _: &mut Payload) -> Self::Future {
+        ready(
+            from_query(request.query_string())
+                .map(Self)
+                .map_err(ApiError::from),
+        )
+    }
+}
+{%- if auth %}
+
+impl FromRequest for Caller {
+    type Error = ApiError;
+    type Future = Ready<Result<Self, ApiError>>;
+
+    fn from_request(request: &HttpRequest, _: &mut Payload) -> Self::Future {
+        let header = request.headers().get(AUTHORIZATION);
+        let header = header.and_then(|value| value.to_str().ok());
+        let caller = request
+            .app_data::<AppState>()
+            .ok_or_else(|| DomainError::unexpected("the container is not in the app data"))
+            .and_then(|container| Self::identify(container, header));
+        ready(caller.map_err(ApiError::from))
+    }
+}
+{%- endif %}

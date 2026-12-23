@@ -14,8 +14,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scripts:
+    name: Scripts (shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck scripts/*.sh template/.harness/hooks/*.sh
+
   born-green:
-    name: Generated ${{ matrix.framework }} app (${{ matrix.db }}, ${{ matrix.migration }}, ${{ matrix.observability }} observability, ${{ matrix.engine }}) passes its quality gate
+    name: Gate (${{ matrix.framework }}, ${{ matrix.db }}, ${{ matrix.migration }}, ${{ matrix.observability }}, ${{ matrix.engine }}, OWNER=${{ matrix.owner }} ${{ matrix.options }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -25,32 +34,70 @@ jobs:
         observability: [simple, complete]
         engine: [grafana]
         migration: [sqlx]
+        owner: [local]
         include:
-          - {framework: axum, db: postgres, observability: complete, engine: datadog, migration: atlas}
-          - {framework: axum, db: mongo, observability: complete, engine: grafana, migration: sqlx}
-          - {framework: axum, db: dynamo, observability: complete, engine: datadog, migration: sqlx}
+          - {framework: axum, db: postgres, observability: complete, engine: datadog, migration: atlas, owner: prod}
+          - {framework: axum, db: mongo, observability: complete, engine: grafana, migration: sqlx, owner: local}
+          - {framework: axum, db: postgres, observability: complete, engine: grafana, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: actix, db: postgres, observability: complete, engine: grafana, migration: atlas, owner: local, options: "AUTH=true"}
+          - {framework: actix, db: mongo, observability: simple, engine: datadog, migration: sqlx, owner: prod, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: salvo, db: postgres, observability: complete, engine: grafana, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Install Task
-        uses: arduino/setup-task@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 3.x
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # CI is set on the runner, and would make the project expect a database service.
+      - run: >-
+          env -u CI task test FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
+          DB_MIGRATION=${{ matrix.migration }} OBSERVABILITY=${{ matrix.observability }}
+          OBSERVABILITY_ENGINE=${{ matrix.engine }} OWNER=${{ matrix.owner }} ${{ matrix.options }}
 
-      - name: Install the cargo tools
-        uses: taiki-e/install-action@v2
+  security:
+    name: Security of a generated app (${{ matrix.gate }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: ["check:files", "check:image"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          tool: cargo-nextest,cargo-llvm-cov,cargo-deny,cargo-machete
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: task create-app APP=demo OUTPUT="$RUNNER_TEMP" TEMPLATE=local
+      - run: task ${{ matrix.gate }}
+        working-directory: ${{ runner.temp }}/demo
 
-      - name: Configure git identity (create-app makes a first commit)
-        run: |
-          git config --global user.name "ci"
-          git config --global user.email "ci@example.invalid"
+  stack:
+    name: Stack (${{ matrix.framework }}, ${{ matrix.db }}, ${{ matrix.migration }}, ${{ matrix.engine }}, ${{ matrix.container }} ${{ matrix.options }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {framework: axum, db: postgres, migration: sqlx, engine: grafana, container: docker}
+          - {framework: axum, db: postgres, migration: atlas, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: actix, db: mongo, migration: sqlx, engine: grafana, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: salvo, db: postgres, migration: sqlx, engine: grafana, container: podman}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - if: matrix.container == 'podman'
+        run: systemctl --user start podman.socket
+      - run: >-
+          env -u CI task test:stack FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
+          DB_MIGRATION=${{ matrix.migration }} OBSERVABILITY_ENGINE=${{ matrix.engine }}
+          CONTAINER=${{ matrix.container }} ${{ matrix.options }}
 
-      - name: Generate and check
-        # CI is set on the runner, and would make the project expect a database service.
-        run: env -u CI task test FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }} OBSERVABILITY=${{ matrix.observability }} OBSERVABILITY_ENGINE=${{ matrix.engine }} DB_MIGRATION=${{ matrix.migration }}
+  update:
+    name: Update a generated project
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: task test:update

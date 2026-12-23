@@ -31,6 +31,10 @@ fn unset_variables_keep_their_default() {
 fn variables_are_read_with_their_type() {
     let settings = settings(&[
         ("OWNER", "prod"),
+        ("DB_PASSWORD", "s3cret"),
+{%- if auth %}
+        ("JWT_SECRET", "0123456789abcdef0123456789abcdef"),
+{%- endif %}
         ("API_PORT", "9000"),
         ("OBSERVABILITY_ENABLE", "false"),
         ("CORS_ALLOW_ORIGINS", "http://a, http://b,"),
@@ -47,8 +51,28 @@ fn variables_are_read_with_their_type() {
 fn a_wrong_value_is_an_error() {
     assert!(settings(&[("OWNER", "staging")]).is_err());
     assert!(settings(&[("API_PORT", "many")]).is_err());
+{%- if auth %}
+    let error = settings(&[("JWT_SECRET", "short")]).unwrap_err();
+    assert!(error.to_string().contains("JWT_SECRET"), "{error}");
+{%- endif %}
 }
-{%- if db != 'dynamo' %}
+
+#[test]
+fn only_the_local_environment_accepts_the_development_secrets() {
+    let defaults = [("DB_PASSWORD", "changeme"){{ ', ("JWT_SECRET", "changeme-only-for-local-development")' if auth else '' }}];
+    assert!(settings(&defaults).is_ok());
+    for owner in ["dev", "prod"] {
+        for (name, value) in defaults {
+            // Every other secret is a real one, so the error is about this one.
+            let real = "a real secret, 32 characters or more";
+            let mut variables = defaults.map(|(name, _)| (name, real)).to_vec();
+            variables.extend([("OWNER", owner), (name, value)]);
+            let error = settings(&variables).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
+    }
+}
+
 
 #[test]
 fn a_password_is_kept_as_written_and_never_printed() {
@@ -59,7 +83,6 @@ fn a_password_is_kept_as_written_and_never_printed() {
     assert_eq!(settings.db_password.expose_secret(), "007");
     assert!(!format!("{settings:?}").contains("007"));
 }
-{%- endif %}
 
 #[derive(Clone, Default)]
 struct Buffer(Arc<Mutex<Vec<u8>>>);

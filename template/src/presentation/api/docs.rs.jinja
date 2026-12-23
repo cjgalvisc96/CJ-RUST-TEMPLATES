@@ -1,0 +1,65 @@
+//! The OpenAPI document and the Swagger UI that shows it (`/docs/`) — framework-agnostic.
+
+use std::sync::{Arc, LazyLock};
+
+use utoipa::{{ '{
+    Modify, OpenApi,
+    openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
+}' if auth else 'OpenApi' }};
+use utoipa_swagger_ui::Config;
+
+{% if auth -%}
+use crate::presentation::api::{
+    app,
+    v1::{auth::routes as auth, dummy::routes as dummies},
+};
+{%- else -%}
+use crate::presentation::api::{app, v1::dummy::routes as dummies};
+{%- endif %}
+
+pub const OPENAPI_PATH: &str = "/openapi.json";
+pub const DOCS_PATH: &str = "/docs/";
+
+#[derive(OpenApi)]
+#[openapi({{ 'modifiers(&AccessToken), ' if auth else '' }}paths(
+    app::health,
+{%- if auth %}
+    auth::register,
+    auth::log_in,
+    auth::refresh,
+    auth::me,
+{%- endif %}
+    dummies::create_dummy,
+    dummies::list_dummies,
+    dummies::get_dummy,
+    dummies::update_dummy,
+    dummies::delete_dummy,
+))]
+pub struct ApiDoc;
+{% if auth %}
+/// Describes the token of the routes marked `security(("bearer" = []))`.
+struct AccessToken;
+
+impl Modify for AccessToken {
+    fn modify(&self, document: &mut utoipa::openapi::OpenApi) {
+        let bearer = HttpBuilder::new()
+            .scheme(HttpAuthScheme::Bearer)
+            .bearer_format("JWT")
+            .description(Some("The access token of POST /api/v1/auth/token"))
+            .build();
+        document
+            .components
+            .get_or_insert_default()
+            .add_security_scheme("bearer", SecurityScheme::Http(bearer));
+    }
+}
+{% endif %}
+static SWAGGER: LazyLock<Arc<Config<'static>>> =
+    LazyLock::new(|| Arc::new(Config::from(OPENAPI_PATH)));
+
+/// A file of the Swagger UI: `(content type, contents)`. The empty path is its index page.
+#[must_use]
+pub fn swagger_file(path: &str) -> Option<(String, Vec<u8>)> {
+    let file = utoipa_swagger_ui::serve(path, Arc::clone(&SWAGGER)).ok()??;
+    Some((file.content_type, file.bytes.into_owned()))
+}

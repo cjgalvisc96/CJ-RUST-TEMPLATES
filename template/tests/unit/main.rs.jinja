@@ -1,5 +1,8 @@
 //! Domain, use cases and pure helpers, with in-memory fakes — no I/O.
 
+{% if auth -%}
+mod auth;
+{% endif -%}
 mod dummy_entity;
 mod dummy_use_cases;
 mod events;

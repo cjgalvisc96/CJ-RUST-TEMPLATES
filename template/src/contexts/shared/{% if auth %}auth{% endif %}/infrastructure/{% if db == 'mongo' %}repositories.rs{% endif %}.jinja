@@ -1,0 +1,123 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+//! User persistence on MongoDB.
+
+use async_trait::async_trait;
+use mongodb::{
+    Collection, IndexModel,
+    bson::{DateTime, Document, doc},
+    error::{Error, ErrorKind, WriteFailure},
+    options::IndexOptions,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::contexts::shared::{
+    auth::domain::{
+        entities::{User, UserId},
+        repositories::UserRepository,
+    },
+    domain::errors::DomainError,
+    infrastructure::database::{{ '{Database, traced}' if complete else 'Database' }},
+};
+
+#[derive(Serialize, Deserialize)]
+struct UserDocument {
+    #[serde(rename = "_id")]
+    id: String,
+    email: String,
+    password_hash: String,
+{%- if authorization %}
+    role: String,
+{%- endif %}
+    created_at: DateTime,
+}
+
+impl TryFrom<UserDocument> for User {
+    type Error = DomainError;
+
+    fn try_from(document: UserDocument) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: document.id.parse()?,
+            email: document.email,
+            password_hash: document.password_hash,
+{%- if authorization %}
+            role: document.role.parse()?,
+{%- endif %}
+        })
+    }
+}
+
+fn is_duplicate(error: &Error) -> bool {
+    const DUPLICATE_KEY: i32 = 11000;
+    matches!(
+        error.kind.as_ref(),
+        ErrorKind::Write(WriteFailure::WriteError(error)) if error.code == DUPLICATE_KEY
+    )
+}
+
+pub struct MongoUserRepository {
+    users: Collection<UserDocument>,
+}
+
+impl MongoUserRepository {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            users: database.collection("users"),
+        }
+    }
+
+    async fn find(&self, filter: Document) -> Result<Option<User>, DomainError> {
+        let find = self.users.find_one(filter).into_future();
+        let document = {{ run('find users', 'find') }}?;
+        document.map(User::try_from).transpose()
+    }
+}
+
+#[async_trait]
+impl UserRepository for MongoUserRepository {
+    async fn add(&self, user: &User) -> Result<(), DomainError> {
+        // Does nothing when the index exists.
+        let unique = IndexOptions::builder().unique(true).build();
+        let index = IndexModel::builder().keys(doc! {"email": 1}).options(unique);
+        self.users.create_index(index.build()).await?;
+
+        let document = UserDocument {
+            id: user.id.to_string(),
+            email: user.email.clone(),
+            password_hash: user.password_hash.clone(),
+{%- if authorization %}
+            role: user.role.to_string(),
+{%- endif %}
+            created_at: DateTime::now(),
+        };
+        let insert = self.users.insert_one(document).into_future();
+        match {{ run('insert users', 'insert') }} {
+            Ok(_) => Ok(()),
+            Err(error) if is_duplicate(&error) => Err(DomainError::Conflict(
+                "This email address is already registered".to_owned(),
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn get(&self, id: &UserId) -> Result<Option<User>, DomainError> {
+        self.find(doc! {"_id": id.as_str()}).await
+    }
+
+    async fn get_by_email(&self, email: &str) -> Result<Option<User>, DomainError> {
+        self.find(doc! {"email": email}).await
+    }
+{%- if authorization %}
+
+    async fn set_role(&self, user: &User) -> Result<(), DomainError> {
+        let role = doc! {"$set": {"role": user.role.as_str()}};
+        let update = self.users.update_one(doc! {"_id": user.id.as_str()}, role);
+        let update = update.into_future();
+        {{ run('update users', 'update') }}?;
+        Ok(())
+    }
+{%- endif %}
+}

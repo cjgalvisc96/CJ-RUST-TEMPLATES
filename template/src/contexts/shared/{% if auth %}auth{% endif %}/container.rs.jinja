@@ -1,0 +1,55 @@
+{%- set repository = {'postgres': 'PostgresUserRepository', 'mongo': 'MongoUserRepository'}[db] -%}
+//! Wires authentication.
+
+use std::sync::Arc;
+
+use crate::contexts::shared::{
+    auth::{
+        application::{
+            commands::{ {{- 'ChangeRoleCommand, ' if authorization else '' }}LogInCommand, RefreshTokensCommand, RegisterUserCommand},
+            ports::TokenService,
+            queries::GetUserQuery,
+        },
+        domain::repositories::UserRepository,
+        infrastructure::{
+            jwt::JwtTokenService, passwords::Argon2PasswordHasher, repositories::{{ repository }},
+        },
+    },
+    container::SharedContainer,
+};
+
+pub struct AuthContainer {
+    pub repository: Arc<dyn UserRepository>,
+    pub tokens: Arc<dyn TokenService>,
+    pub register_user: RegisterUserCommand,
+    pub log_in: LogInCommand,
+    pub refresh_tokens: RefreshTokensCommand,
+{%- if authorization %}
+    pub change_role: ChangeRoleCommand,
+{%- endif %}
+    pub get_user: GetUserQuery,
+}
+
+impl AuthContainer {
+    #[must_use]
+    pub fn new({{ '_' if db == 'postgres' else 'shared' }}: &SharedContainer, tokens: JwtTokenService) -> Self {
+{%- if db == 'postgres' %}
+        let repository: Arc<dyn UserRepository> = Arc::new({{ repository }});
+{%- else %}
+        let repository: Arc<dyn UserRepository> = Arc::new({{ repository }}::new(&shared.database));
+{%- endif %}
+        let hasher = Arc::new(Argon2PasswordHasher::default());
+        let tokens: Arc<dyn TokenService> = Arc::new(tokens);
+        Self {
+            register_user: RegisterUserCommand::new(Arc::clone(&repository), hasher.clone()),
+            log_in: LogInCommand::new(Arc::clone(&repository), hasher, Arc::clone(&tokens)),
+            refresh_tokens: RefreshTokensCommand::new(Arc::clone(&repository), Arc::clone(&tokens)),
+{%- if authorization %}
+            change_role: ChangeRoleCommand::new(Arc::clone(&repository)),
+{%- endif %}
+            get_user: GetUserQuery::new(Arc::clone(&repository)),
+            repository,
+            tokens,
+        }
+    }
+}

@@ -1,0 +1,28 @@
+//! Give a user a role: `{{ app_name }}-change-role <email> <role>`.
+//!
+//! A command for operators, not a route: whoever can run it already has access to the servers.
+
+use anyhow::bail;
+
+use {{ module_name }}::platform::{
+    config::Settings, container::ApplicationContainer, telemetry::Telemetry,
+};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [email, role] = arguments.as_slice() else {
+        bail!("usage: {{ app_name }}-change-role <email> <role>");
+    };
+    dotenvy::dotenv().ok();
+    let settings = Settings::from_env()?;
+    let telemetry = Telemetry::install(&settings)?;
+    let container = ApplicationContainer::new(settings)?;
+    // It applies from the user's next access token on.
+    let command = container.auth.change_role.execute(email, role.parse()?);
+    let changed = container.shared.unit_of_work.run(command).await;
+    container.close().await;
+    telemetry.shutdown();
+    changed?;
+    Ok(())
+}

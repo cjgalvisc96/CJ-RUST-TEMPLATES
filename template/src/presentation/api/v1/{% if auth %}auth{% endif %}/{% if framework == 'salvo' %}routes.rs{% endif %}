@@ -1,0 +1,100 @@
+use salvo::prelude::*;
+
+use crate::presentation::api::{
+    app::container,
+    error_handlers::ApiError,
+    errors::ErrorBody,
+    extract::{caller, valid_json},
+    v1::auth::serializers::{
+        LogInRequest, RefreshRequest, RegisterRequest, TokenResponse, UserResponse,
+    },
+};
+
+pub(in crate::presentation::api) fn router() -> Router {
+    Router::with_path("auth")
+        .push(Router::with_path("register").post(register))
+        .push(Router::with_path("token").post(log_in))
+        .push(Router::with_path("refresh").post(refresh))
+        .push(Router::with_path("me").get(me))
+}
+
+/// Create a user
+#[utoipa::path(post, path = "/api/v1/auth/register", tag = "auth",
+    request_body = RegisterRequest,
+    responses(
+        (status = 201, body = UserResponse), (status = 409, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn register(
+    request: &mut Request,
+    depot: &mut Depot,
+    response: &mut Response,
+) -> Result<Json<UserResponse>, ApiError> {
+    let payload: RegisterRequest = valid_json(request).await?;
+    let container = container(depot)?;
+    let command = container.auth.register_user.execute(payload.into());
+    let output = container.shared.unit_of_work.run(command).await?;
+    response.status_code(StatusCode::CREATED);
+    Ok(Json(output.into()))
+}
+
+/// Log in: an access and a refresh token
+#[utoipa::path(post, path = "/api/v1/auth/token", tag = "auth",
+    request_body = LogInRequest,
+    responses(
+        (status = 200, body = TokenResponse), (status = 401, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn log_in(
+    request: &mut Request,
+    depot: &mut Depot,
+) -> Result<Json<TokenResponse>, ApiError> {
+    let payload: LogInRequest = valid_json(request).await?;
+    let container = container(depot)?;
+    let command = container.auth.log_in.execute(payload.into());
+    let output = container.shared.unit_of_work.run(command).await?;
+    Ok(Json(output.into()))
+}
+
+/// Exchange a refresh token for new tokens
+#[utoipa::path(post, path = "/api/v1/auth/refresh", tag = "auth",
+    request_body = RefreshRequest,
+    responses(
+        (status = 200, body = TokenResponse), (status = 401, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn refresh(
+    request: &mut Request,
+    depot: &mut Depot,
+) -> Result<Json<TokenResponse>, ApiError> {
+    let payload: RefreshRequest = valid_json(request).await?;
+    let container = container(depot)?;
+    let command = container.auth.refresh_tokens.execute(&payload.refresh_token);
+    let output = container.shared.unit_of_work.run(command).await?;
+    Ok(Json(output.into()))
+}
+
+/// Who is calling
+#[utoipa::path(get, path = "/api/v1/auth/me", tag = "auth",
+    security(("bearer" = [])),
+    responses(
+        (status = 200, body = UserResponse), (status = 401, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn me(
+    request: &mut Request,
+    depot: &mut Depot,
+) -> Result<Json<UserResponse>, ApiError> {
+    let container = container(depot)?;
+    let caller = caller(request, &container)?;
+    let query = container.auth.get_user.execute(&caller.principal.user_id);
+    let output = container.shared.unit_of_work.run(query).await?;
+    Ok(Json(output.into()))
+}

@@ -1,0 +1,57 @@
+use {{ module_name }}::contexts::shared::{
+{%- if authorization %}
+    authorization::{
+        application::ports::Authorizer, domain::entities::Role, infrastructure::rbac::RbacAuthorizer,
+    },
+{%- endif %}
+    auth::{
+        application::ports::PasswordHasher, domain::entities::normalise_email,
+        infrastructure::passwords::Argon2PasswordHasher,
+    },
+    domain::errors::DomainError,
+};
+
+#[test]
+fn an_address_has_one_spelling() {
+    assert_eq!(normalise_email(" Ana@Example.COM ").unwrap(), "ana@example.com");
+    let long = format!("{}@example.com", "a".repeat(250));
+    let malformed = ["", "ana", "@example.com", "ana@example", "ana@.com", "ana@example.", "a@b@c.d", "a na@example.com", &long];
+    for email in malformed {
+        let result = normalise_email(email);
+        assert!(matches!(result, Err(DomainError::Validation(_))), "{email:?}");
+    }
+}
+
+#[tokio::test]
+async fn passwords_are_stored_as_salted_hashes() {
+    let hasher = Argon2PasswordHasher::default();
+    let (first, second) = (hasher.hash("secret").await.unwrap(), hasher.hash("secret").await.unwrap());
+    assert!(first.starts_with("$argon2id$"));
+    assert_ne!(first, second);
+    assert!(hasher.verify("secret", Some(&first)).await.unwrap());
+    assert!(!hasher.verify("Secret", Some(&first)).await.unwrap());
+    // No such user: never a match, not even with the password it is compared with.
+    assert!(!hasher.verify("nobody has this password", None).await.unwrap());
+    assert!(hasher.verify("secret", Some("not a hash")).await.is_err());
+}
+{%- if authorization %}
+
+#[test]
+fn a_role_grants_its_permissions_and_no_other() {
+    let granted = [(Role::Admin, "anything:at-all"), (Role::Member, "dummies:read"), (Role::Member, "dummies:write")];
+    for (role, permission) in granted {
+        assert!(RbacAuthorizer.require(role, permission).is_ok(), "{role} {permission}");
+    }
+    for permission in ["dummies:delete", "*", ""] {
+        let result = RbacAuthorizer.require(Role::Member, permission);
+        assert!(matches!(result, Err(DomainError::PermissionDenied(_))), "{permission}");
+    }
+}
+
+#[test]
+fn roles_are_read_by_name() {
+    assert_eq!("admin".parse::<Role>().unwrap(), Role::Admin);
+    let error = "emperor".parse::<Role>().unwrap_err();
+    assert!(error.to_string().contains("admin, member"), "{error}");
+}
+{%- endif %}

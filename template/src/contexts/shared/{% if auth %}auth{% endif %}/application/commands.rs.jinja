@@ -1,0 +1,124 @@
+//! Write use cases of authentication: register, log in and renew a session.
+
+use std::sync::Arc;
+
+use tracing::{info, warn};
+
+use crate::contexts::shared::{
+    auth::{
+        application::{
+            dto::{Credentials, TokenPair, UserOutput},
+            ports::{PasswordHasher, TokenService},
+        },
+        domain::{
+            entities::{User, normalise_email},
+            repositories::UserRepository,
+        },
+    },
+{%- if authorization %}
+    authorization::domain::entities::Role,
+{%- endif %}
+    domain::errors::DomainError,
+};
+
+pub struct RegisterUserCommand {
+    repository: Arc<dyn UserRepository>,
+    hasher: Arc<dyn PasswordHasher>,
+}
+
+impl RegisterUserCommand {
+    pub fn new(repository: Arc<dyn UserRepository>, hasher: Arc<dyn PasswordHasher>) -> Self {
+        Self { repository, hasher }
+    }
+
+    pub async fn execute(&self, input: Credentials) -> Result<UserOutput, DomainError> {
+        let hash = self.hasher.hash(&input.password).await?;
+        let user = User::register(&input.email, hash)?;
+        self.repository.add(&user).await?;
+        info!(user_id = %user.id, "user.registered");
+        Ok(UserOutput::from(&user))
+    }
+}
+
+pub struct LogInCommand {
+    repository: Arc<dyn UserRepository>,
+    hasher: Arc<dyn PasswordHasher>,
+    tokens: Arc<dyn TokenService>,
+}
+
+impl LogInCommand {
+    pub fn new(
+        repository: Arc<dyn UserRepository>,
+        hasher: Arc<dyn PasswordHasher>,
+        tokens: Arc<dyn TokenService>,
+    ) -> Self {
+        Self {
+            repository,
+            hasher,
+            tokens,
+        }
+    }
+
+    pub async fn execute(&self, input: Credentials) -> Result<TokenPair, DomainError> {
+        let email = normalise_email(&input.email)?;
+        let user = self.repository.get_by_email(&email).await?;
+        let hash = user.as_ref().map(|user| user.password_hash.as_str());
+        let is_valid = self.hasher.verify(&input.password, hash).await?;
+        let Some(user) = user.filter(|_| is_valid) else {
+            // One answer for both, so nobody can find out which addresses are registered.
+            warn!("user.login_failed");
+            return Err(DomainError::Unauthenticated(
+                "Wrong email or password".to_owned(),
+            ));
+        };
+        info!(user_id = %user.id, "user.logged_in");
+        self.tokens.issue(&user)
+    }
+}
+
+/// Trades a refresh token for a new pair, with the user as it is now.
+pub struct RefreshTokensCommand {
+    repository: Arc<dyn UserRepository>,
+    tokens: Arc<dyn TokenService>,
+}
+
+impl RefreshTokensCommand {
+    pub fn new(repository: Arc<dyn UserRepository>, tokens: Arc<dyn TokenService>) -> Self {
+        Self { repository, tokens }
+    }
+
+    pub async fn execute(&self, refresh_token: &str) -> Result<TokenPair, DomainError> {
+        let user_id = self.tokens.verify_refresh(refresh_token)?;
+        match self.repository.get(&user_id.parse()?).await? {
+            Some(user) => self.tokens.issue(&user),
+            None => Err(DomainError::Unauthenticated(
+                "This user no longer exists".to_owned(),
+            )),
+        }
+    }
+}
+{%- if authorization %}
+
+/// Run by an operator (`task auth:role`): the API offers no way to gain a role.
+pub struct ChangeRoleCommand {
+    repository: Arc<dyn UserRepository>,
+}
+
+impl ChangeRoleCommand {
+    pub fn new(repository: Arc<dyn UserRepository>) -> Self {
+        Self { repository }
+    }
+
+    pub async fn execute(&self, email: &str, role: Role) -> Result<UserOutput, DomainError> {
+        let user = self.repository.get_by_email(&normalise_email(email)?).await?;
+        let mut user = user.ok_or_else(|| DomainError::NotFound {
+            entity: "User",
+            id: email.to_owned(),
+        })?;
+        user.role = role;
+        self.repository.set_role(&user).await?;
+        info!(user_id = %user.id, %role, "user.role_changed");
+        Ok(UserOutput::from(&user))
+    }
+}
+{%- endif %}

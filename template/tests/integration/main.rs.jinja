@@ -1,8 +1,11 @@
 //! Repositories and the HTTP API against the local {{ db_title }} (`task test:db` starts it).
 
 mod api;
+{%- if auth %}
+mod auth;
+{%- endif %}
 mod contracts;
-{%- if db != 'mongo' %}
+{%- if db == 'postgres' %}
 mod database;
 {%- endif %}
 mod dummy_repository;

@@ -1,0 +1,49 @@
+//! Extractors that validate, and fail like every other error of the API.
+
+use salvo::{{ '{Request, http::header::AUTHORIZATION}' if auth else 'Request' }};
+use serde::de::DeserializeOwned;
+use validator::Validate;
+
+use crate::{
+    contexts::shared::domain::errors::DomainError,
+{%- if auth %}
+    platform::container::ApplicationContainer,
+{%- endif %}
+    presentation::api::{
+        error_handlers::ApiError,
+{%- if auth %}
+        security::Caller,
+{%- endif %}
+        validation::{from_json, from_query},
+    },
+};
+
+/// A validated JSON body.
+pub(super) async fn valid_json<T: DeserializeOwned + Validate>(
+    request: &mut Request,
+) -> Result<T, ApiError> {
+    let body = request
+        .payload()
+        .await
+        .map_err(|error| DomainError::Validation(error.to_string()))?;
+    Ok(from_json(body)?)
+}
+
+/// Validated query parameters.
+pub(super) fn valid_query<T: DeserializeOwned + Validate>(
+    request: &Request,
+) -> Result<T, ApiError> {
+    Ok(from_query(request.uri().query().unwrap_or_default())?)
+}
+{%- if auth %}
+
+/// The user behind the access token.
+pub(super) fn caller(
+    request: &Request,
+    container: &ApplicationContainer,
+) -> Result<Caller, ApiError> {
+    let header = request.headers().get(AUTHORIZATION);
+    let header = header.and_then(|value| value.to_str().ok());
+    Ok(Caller::identify(container, header)?)
+}
+{%- endif %}

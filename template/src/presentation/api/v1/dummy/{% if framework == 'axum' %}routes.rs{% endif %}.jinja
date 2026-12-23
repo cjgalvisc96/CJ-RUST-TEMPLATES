@@ -1,0 +1,191 @@
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    routing::get,
+};
+
+use crate::presentation::api::{
+    app::AppState,
+    error_handlers::ApiError,
+    errors::ErrorBody,
+    extract::{ValidJson, ValidQuery},
+    pagination::{PageQuery, PageResponse},
+{%- if auth %}
+    security::Caller,
+{%- endif %}
+    v1::dummy::serializers::{CreateDummyRequest, DummyResponse, UpdateDummyRequest},
+};
+
+pub(in crate::presentation::api) fn router() -> Router<AppState> {
+    Router::new()
+        .route("/", get(list_dummies).post(create_dummy))
+        .route(
+            "/{dummy_id}",
+            get(get_dummy).patch(update_dummy).delete(delete_dummy),
+        )
+}
+
+/// Create a dummy
+#[utoipa::path(post, path = "/api/v1/dummies", tag = "dummies",
+{%- if auth %}
+    security(("bearer" = [])),
+{%- endif %}
+    request_body = CreateDummyRequest,
+    responses(
+{%- if auth %}
+        (status = 401, body = ErrorBody),
+{%- endif %}
+{%- if authorization %}
+        (status = 403, body = ErrorBody),
+{%- endif %}
+        (status = 201, body = DummyResponse), (status = 422, body = ErrorBody)),
+)]
+pub(in crate::presentation::api) async fn create_dummy(
+    State(container): State<AppState>,
+{%- if auth %}
+    {{ 'caller' if authorization else '_' }}: Caller,
+{%- endif %}
+    ValidJson(payload): ValidJson<CreateDummyRequest>,
+) -> Result<(StatusCode, Json<DummyResponse>), ApiError> {
+{%- if authorization %}
+    caller.require("dummies:write")?;
+{%- endif %}
+    let command = container.dummy.create_dummy.execute(payload.into());
+    let dummy = container.shared.unit_of_work.run(command).await?;
+    Ok((StatusCode::CREATED, Json(dummy.into())))
+}
+
+/// List dummies (paginated)
+#[utoipa::path(get, path = "/api/v1/dummies", tag = "dummies",
+{%- if auth %}
+    security(("bearer" = [])),
+{%- endif %}
+    params(PageQuery),
+    responses(
+{%- if auth %}
+        (status = 401, body = ErrorBody),
+{%- endif %}
+{%- if authorization %}
+        (status = 403, body = ErrorBody),
+{%- endif %}
+        (status = 200, body = PageResponse<DummyResponse>), (status = 422, body = ErrorBody)),
+)]
+pub(in crate::presentation::api) async fn list_dummies(
+    State(container): State<AppState>,
+{%- if auth %}
+    {{ 'caller' if authorization else '_' }}: Caller,
+{%- endif %}
+    ValidQuery(page): ValidQuery<PageQuery>,
+) -> Result<Json<PageResponse<DummyResponse>>, ApiError> {
+{%- if authorization %}
+    caller.require("dummies:read")?;
+{%- endif %}
+    let query = container.dummy.list_dummies.execute(page.limit, page.offset);
+    let page = container.shared.unit_of_work.run(query).await?;
+    Ok(Json(PageResponse::from_page(page)))
+}
+
+/// Get one dummy
+#[utoipa::path(get, path = "/api/v1/dummies/{dummy_id}", tag = "dummies",
+{%- if auth %}
+    security(("bearer" = [])),
+{%- endif %}
+    params(("dummy_id" = String, Path)),
+    responses(
+{%- if auth %}
+        (status = 401, body = ErrorBody),
+{%- endif %}
+{%- if authorization %}
+        (status = 403, body = ErrorBody),
+{%- endif %}
+        (status = 200, body = DummyResponse),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+pub(in crate::presentation::api) async fn get_dummy(
+    State(container): State<AppState>,
+{%- if auth %}
+    {{ 'caller' if authorization else '_' }}: Caller,
+{%- endif %}
+    Path(dummy_id): Path<String>,
+) -> Result<Json<DummyResponse>, ApiError> {
+{%- if authorization %}
+    caller.require("dummies:read")?;
+{%- endif %}
+    let query = container.dummy.get_dummy.execute(&dummy_id);
+    let dummy = container.shared.unit_of_work.run(query).await?;
+    Ok(Json(dummy.into()))
+}
+
+/// Update a dummy
+#[utoipa::path(patch, path = "/api/v1/dummies/{dummy_id}", tag = "dummies",
+{%- if auth %}
+    security(("bearer" = [])),
+{%- endif %}
+    params(("dummy_id" = String, Path)),
+    request_body = UpdateDummyRequest,
+    responses(
+{%- if auth %}
+        (status = 401, body = ErrorBody),
+{%- endif %}
+{%- if authorization %}
+        (status = 403, body = ErrorBody),
+{%- endif %}
+        (status = 200, body = DummyResponse),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+pub(in crate::presentation::api) async fn update_dummy(
+    State(container): State<AppState>,
+{%- if auth %}
+    {{ 'caller' if authorization else '_' }}: Caller,
+{%- endif %}
+    Path(dummy_id): Path<String>,
+    ValidJson(payload): ValidJson<UpdateDummyRequest>,
+) -> Result<Json<DummyResponse>, ApiError> {
+{%- if authorization %}
+    caller.require("dummies:write")?;
+{%- endif %}
+    let command = container
+        .dummy
+        .update_dummy
+        .execute(&dummy_id, payload.into());
+    let dummy = container.shared.unit_of_work.run(command).await?;
+    Ok(Json(dummy.into()))
+}
+
+/// Soft-delete a dummy
+#[utoipa::path(delete, path = "/api/v1/dummies/{dummy_id}", tag = "dummies",
+{%- if auth %}
+    security(("bearer" = [])),
+{%- endif %}
+    params(("dummy_id" = String, Path)),
+    responses(
+{%- if auth %}
+        (status = 401, body = ErrorBody),
+{%- endif %}
+{%- if authorization %}
+        (status = 403, body = ErrorBody),
+{%- endif %}
+        (status = 204),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+pub(in crate::presentation::api) async fn delete_dummy(
+    State(container): State<AppState>,
+{%- if auth %}
+    {{ 'caller' if authorization else '_' }}: Caller,
+{%- endif %}
+    Path(dummy_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+{%- if authorization %}
+    caller.require("dummies:delete")?;
+{%- endif %}
+    let command = container.dummy.delete_dummy.execute(&dummy_id);
+    container.shared.unit_of_work.run(command).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

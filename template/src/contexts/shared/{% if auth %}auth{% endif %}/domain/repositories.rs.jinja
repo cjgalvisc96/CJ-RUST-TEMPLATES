@@ -1,0 +1,21 @@
+use async_trait::async_trait;
+
+use crate::contexts::shared::{
+    auth::domain::entities::{User, UserId},
+    domain::errors::DomainError,
+};
+
+/// Port: persistence of users.
+#[async_trait]
+pub trait UserRepository: Send + Sync {
+    /// Fails with `Conflict` when the address is taken.
+    async fn add(&self, user: &User) -> Result<(), DomainError>;
+
+    async fn get(&self, id: &UserId) -> Result<Option<User>, DomainError>;
+
+    async fn get_by_email(&self, email: &str) -> Result<Option<User>, DomainError>;
+{%- if authorization %}
+
+    async fn set_role(&self, user: &User) -> Result<(), DomainError>;
+{%- endif %}
+}

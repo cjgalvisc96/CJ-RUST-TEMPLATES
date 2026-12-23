@@ -19,6 +19,12 @@ src/
 ├── platform/              # settings, logging, telemetry, the root container
 ├── contexts/
 │   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
+{%- if auth %}
+│   │   ├── auth/              # users, passwords and tokens
+{%- endif %}
+{%- if authorization %}
+│   │   └── authorization/     # roles and their permissions
+{%- endif %}
 │   └── dummy/             # example bounded context
 │       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)
 │       ├── application/       # dto.rs, commands.rs, queries.rs — one struct per use case
@@ -78,9 +84,41 @@ anyone, and moving a context to its own service later means replacing one implem
 `tests/integration/contracts.rs` shows a consumer wired to the contract, and one running on a fake
 implementation.
 
+{% if auth -%}
+## Authentication{{ ' and authorization' if authorization else '' }}
+
+| Route | |
+|---|---|
+| `POST /api/v1/auth/register` | Create a user (`email`, `password` of 12 characters or more) |
+| `POST /api/v1/auth/token` | Log in: an access token ({{ '`JWT_ACCESS_MINUTES`' }}, 15 minutes) and a refresh token (`JWT_REFRESH_DAYS`, 7 days) |
+| `POST /api/v1/auth/refresh` | Trade the refresh token for new ones |
+| `GET /api/v1/auth/me` | The user behind the token |
+
+Every other route of the API needs `Authorization: Bearer <access token>` and answers `401` without
+one: its handler takes a `Caller`, and a test checks that no route forgot to. Passwords are stored as Argon2id hashes. Tokens are JWTs signed with `JWT_SECRET`, so checking
+one takes no database query; the price is that a token cannot be revoked before it expires. Changing
+`JWT_SECRET` ends every session at once.
+{% if authorization %}
+Each user has one **role**, and `contexts/shared/authorization/domain/entities.rs` says what each role
+may do:
+
+| Role | May |
+|---|---|
+| `member` (every new user) | read and write dummies |
+| `admin` | everything, deleting included |
+
+A route names the permission it needs, `caller.require("dummies:delete")?`, and answers `403` to a user whose
+role does not grant it. No route changes a role: an operator runs
+`task auth:role EMAIL=ana@example.com ROLE=admin`. The new role applies from the next access token on.
+{% endif %}
+Not included, because they depend on the product: confirming the email address, resetting a password,
+and limiting login attempts (do that in the gateway or load balancer in front of the API).
+
+{% endif -%}
 ## How a request flows
 
-1. A route parses and validates the request (`extract`, `validation.rs`) into a use-case input.
+1. A route {{ ('checks the token and the permission, then ' if authorization else 'checks the token, then ') if auth else '' }}parses and validates the request (`extract`,
+   `validation.rs`) into a use-case input.
 2. It takes the use case from the container and runs it inside a **Unit of Work**:
    `container.shared.unit_of_work.run(command)`.
 3. The use case works on the domain entity and talks to the **repository port**.

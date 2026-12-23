@@ -15,76 +15,43 @@ concurrency:
 
 # Every gate is its own job: they run in parallel and report independently, so
 # one failure never hides another. Each job runs the same Taskfile target you
-# run locally. The tests job gets a {{ db_title }} service container.
+# run locally. Actions are pinned by commit; Renovate updates them.
 jobs:
-  lint:
-    name: Lint and types (rustfmt, clippy)
+  gate:
+    name: {% raw %}${{ matrix.gate }}{% endraw %}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {gate: "check:linter"}
+          - {gate: "check:deadcode", tools: cargo-machete}
+          - {gate: "check:architecture", tools: cargo-nextest}
+          - {gate: "check:security", tools: cargo-deny}
+          - {gate: "check:files"}
+          - {gate: "check:image"}
+{%- if migrations == 'atlas' %}
+          - {gate: "atlas:check"}
+{%- endif %}
+          - {gate: "docs:build"}
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # the one rust-toolchain.toml names
-      - uses: Swatinem/rust-cache@v2
-      - uses: arduino/setup-task@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 3.x
-          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
-      - run: task check:linter
-
-  deadcode:
-    name: Unused dependencies (cargo-machete)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # the one rust-toolchain.toml names
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+          persist-credentials: false
+      - uses: ./.github/actions/setup
         with:
-          tool: cargo-machete
-      - uses: arduino/setup-task@v2
-        with:
-          version: 3.x
-          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
-      - run: task check:deadcode
-
-  security:
-    name: Dependencies (cargo-deny)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # the one rust-toolchain.toml names
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny
-      - uses: arduino/setup-task@v2
-        with:
-          version: 3.x
-          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
-      - run: task check:security
-
-  architecture:
-    name: Architecture (layer boundaries)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # the one rust-toolchain.toml names
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - uses: arduino/setup-task@v2
-        with:
-          version: 3.x
-          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
-      - run: task check:architecture
+          tools: {% raw %}${{ matrix.tools }}{% endraw %}
+      - if: matrix.gate == 'docs:build'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: task {% raw %}${{ matrix.gate }}{% endraw %}
 
   tests:
-    name: Tests + coverage (nextest, llvm-cov)
+    name: test:coverage
     runs-on: ubuntu-latest
     services:
 {%- if db == 'postgres' %}
       db:
-        image: postgres:17-alpine
+        image: docker.io/library/postgres:17-alpine
         env:
           POSTGRES_USER: {{ module_name }}
           POSTGRES_PASSWORD: changeme
@@ -95,32 +62,18 @@ jobs:
           --health-cmd "pg_isready -h localhost" --health-interval 2s --health-timeout 2s --health-retries 30
 {%- elif db == 'mongo' %}
       db:
-        image: mongo:8
+        image: docker.io/library/mongo:8
         env:
           MONGO_INITDB_ROOT_USERNAME: {{ module_name }}
           MONGO_INITDB_ROOT_PASSWORD: changeme
         ports:
           - 27017:27017
-{%- else %}
-      db:
-        image: amazon/dynamodb-local:latest
-        ports:
-          - 8100:8000
 {%- endif %}
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install # the one rust-toolchain.toml names
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          tool: cargo-nextest,cargo-llvm-cov
-      - uses: arduino/setup-task@v2
+          persist-credentials: false
+      - uses: ./.github/actions/setup
         with:
-          version: 3.x
-          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+          tools: cargo-nextest,cargo-llvm-cov
       - run: task test:coverage
-{%- if db == 'dynamo' %}
-        env:
-          AWS_ACCESS_KEY_ID: local
-          AWS_SECRET_ACCESS_KEY: local
-{%- endif %}

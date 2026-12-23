@@ -1,0 +1,96 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+{%- set columns = 'id, email, password_hash' ~ (', role' if authorization else '') -%}
+//! User persistence on PostgreSQL.
+
+use async_trait::async_trait;
+use sqlx::FromRow;
+
+use crate::contexts::shared::{
+    auth::domain::{
+        entities::{User, UserId},
+        repositories::UserRepository,
+    },
+    domain::errors::DomainError,
+    infrastructure::database::{{ '{current_transaction, traced}' if complete else 'current_transaction' }},
+};
+
+#[derive(FromRow)]
+struct UserRow {
+    id: String,
+    email: String,
+    password_hash: String,
+{%- if authorization %}
+    role: String,
+{%- endif %}
+}
+
+impl TryFrom<UserRow> for User {
+    type Error = DomainError;
+
+    fn try_from(row: UserRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: row.id.parse()?,
+            email: row.email,
+            password_hash: row.password_hash,
+{%- if authorization %}
+            role: row.role.parse()?,
+{%- endif %}
+        })
+    }
+}
+
+pub struct PostgresUserRepository;
+
+#[async_trait]
+impl UserRepository for PostgresUserRepository {
+    async fn add(&self, user: &User) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let statement = sqlx::query(
+            "INSERT INTO users ({{ columns }}) VALUES ($1, $2, $3{{ ', $4' if authorization else '' }})",
+        )
+        .bind(user.id.as_str())
+        .bind(&user.email)
+        .bind(&user.password_hash){{ '\n        .bind(user.role.as_str())' if authorization else '' }};
+        match {{ run('INSERT users', 'statement.execute(&mut **transaction)') }} {
+            Ok(_) => Ok(()),
+            Err(sqlx::Error::Database(error)) if error.is_unique_violation() => Err(
+                DomainError::Conflict("This email address is already registered".to_owned()),
+            ),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn get(&self, id: &UserId) -> Result<Option<User>, DomainError> {
+        let mut transaction = current_transaction().await?;
+        let query = sqlx::query_as::<_, UserRow>(
+            "SELECT {{ columns }} FROM users WHERE id = $1 AND deleted_at IS NULL",
+        )
+        .bind(id.as_str());
+        let row = {{ run('SELECT users', 'query.fetch_optional(&mut **transaction)') }}?;
+        row.map(User::try_from).transpose()
+    }
+
+    async fn get_by_email(&self, email: &str) -> Result<Option<User>, DomainError> {
+        let mut transaction = current_transaction().await?;
+        let query = sqlx::query_as::<_, UserRow>(
+            "SELECT {{ columns }} FROM users WHERE email = $1 AND deleted_at IS NULL",
+        )
+        .bind(email);
+        let row = {{ run('SELECT users', 'query.fetch_optional(&mut **transaction)') }}?;
+        row.map(User::try_from).transpose()
+    }
+{%- if authorization %}
+
+    async fn set_role(&self, user: &User) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let statement = sqlx::query("UPDATE users SET role = $2, updated_at = now() WHERE id = $1")
+            .bind(user.id.as_str())
+            .bind(user.role.as_str());
+        {{ run('UPDATE users', 'statement.execute(&mut **transaction)') }}?;
+        Ok(())
+    }
+{%- endif %}
+}

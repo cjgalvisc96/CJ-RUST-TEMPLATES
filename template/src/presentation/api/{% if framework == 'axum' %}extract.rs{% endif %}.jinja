@@ -1,0 +1,62 @@
+//! Extractors that validate, and fail like every other error of the API.
+
+use axum::{
+    body::Bytes,
+    extract::{FromRequest, FromRequestParts, Request},
+    http::{{ '{header::AUTHORIZATION, request::Parts}' if auth else 'request::Parts' }},
+    response::{IntoResponse, Response},
+};
+use serde::de::DeserializeOwned;
+use validator::Validate;
+
+use crate::presentation::api::{
+{%- if auth %}
+    app::AppState,
+{%- endif %}
+    error_handlers::ApiError,
+{%- if auth %}
+    security::Caller,
+{%- endif %}
+    validation::{from_json, from_query},
+};
+
+/// A validated JSON body.
+pub(super) struct ValidJson<T>(pub T);
+
+impl<S: Send + Sync, T: DeserializeOwned + Validate> FromRequest<S> for ValidJson<T> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let body = Bytes::from_request(request, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        let value = from_json(&body).map_err(|error| ApiError::from(error).into_response())?;
+        Ok(Self(value))
+    }
+}
+
+/// Validated query parameters.
+pub(super) struct ValidQuery<T>(pub T);
+
+impl<S: Send + Sync, T: DeserializeOwned + Validate> FromRequestParts<S> for ValidQuery<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(from_query(parts.uri.query().unwrap_or_default())?))
+    }
+}
+{%- if auth %}
+
+impl FromRequestParts<AppState> for Caller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        container: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let header = parts.headers.get(AUTHORIZATION);
+        let header = header.and_then(|value| value.to_str().ok());
+        Ok(Self::identify(container, header)?)
+    }
+}
+{%- endif %}

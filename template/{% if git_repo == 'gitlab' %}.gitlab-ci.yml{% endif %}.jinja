@@ -13,6 +13,10 @@ workflow:
 variables:
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   TOOLS: ""
+  # renovate: datasource=github-releases depName=cargo-bins/cargo-binstall
+  BINSTALL_VERSION: "1.31.0"
+  # renovate: datasource=github-releases depName=go-task/task
+  TASK_VERSION: "3.55.0"
 
 default:
   image: rust:{{ rust_version }}
@@ -27,8 +31,8 @@ default:
       - target
   before_script:
     - export PATH="$CARGO_HOME/bin:$PATH" && mkdir -p "$CARGO_HOME/bin"
-    - curl -sSfL "https://github.com/cargo-bins/cargo-binstall/releases/latest/download/cargo-binstall-$(uname -m)-unknown-linux-musl.tgz" | tar xz -C "$CARGO_HOME/bin"
-    - curl -sSfL https://taskfile.dev/install.sh | sh -s -- -b "$CARGO_HOME/bin"
+    - curl -sSfL "https://github.com/cargo-bins/cargo-binstall/releases/download/v$BINSTALL_VERSION/cargo-binstall-$(uname -m)-unknown-linux-musl.tgz" | tar xz -C "$CARGO_HOME/bin"
+    - curl -sSfL https://taskfile.dev/install.sh | sh -s -- -b "$CARGO_HOME/bin" "v$TASK_VERSION"
     - if [ -n "$TOOLS" ]; then cargo binstall --no-confirm --disable-telemetry $TOOLS; fi
 
 lint:
@@ -66,9 +70,6 @@ tests:
 {%- elif db == 'mongo' %}
     - name: mongo:8
       alias: db
-{%- else %}
-    - name: amazon/dynamodb-local:latest
-      alias: db
 {%- endif %}
   variables:
     TOOLS: cargo-nextest cargo-llvm-cov
@@ -81,12 +82,30 @@ tests:
     MONGO_INITDB_ROOT_USERNAME: {{ module_name }}
     MONGO_INITDB_ROOT_PASSWORD: changeme
     DB_HOST: db
-{%- else %}
-    DYNAMODB_ENDPOINT_URL: http://db:8000
-    AWS_ACCESS_KEY_ID: local
-    AWS_SECRET_ACCESS_KEY: local
 {%- endif %}
   script:
     - task test:coverage
   # The third percentage of llvm-cov's TOTAL row: lines.
   coverage: '/^TOTAL(?:\s+\d+\s+\d+\s+[\d.]+%){2}\s+\d+\s+\d+\s+([\d.]+)%/'
+
+docs:
+  stage: check
+  image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+  cache: []
+  before_script:
+    - uv tool install --quiet go-task-bin
+    - export PATH="$(uv tool dir --bin):$PATH"
+  script:
+    - task docs:build
+
+# The same scan as `task check:files`, on the scanner's own image. (`task check:image` needs a
+# container engine, which shared runners do not offer without extra privileges.)
+files:
+  stage: check
+  image:
+    name: docker.io/aquasec/trivy:0.77.0
+    entrypoint: [""]
+  cache: []
+  before_script: []
+  script:
+    - trivy fs --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --scanners secret,misconfig .

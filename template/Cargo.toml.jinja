@@ -23,11 +23,12 @@ path = "src/main.rs"
 [[bin]]
 name = "{{ app_name }}-migrate"
 path = "src/bin/migrate.rs"
-{%- elif migrations == 'init' %}
+{%- endif %}
+{%- if authorization %}
 
 [[bin]]
-name = "{{ app_name }}-db-init"
-path = "src/bin/db_init.rs"
+name = "{{ app_name }}-change-role"
+path = "src/bin/change_role.rs"
 {%- endif %}
 
 [dependencies]
@@ -65,9 +66,13 @@ sqlx = { version = "0.9", default-features = false, features = [
 {%- elif db == 'mongo' %}
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mongodb = "3"
-{%- elif db == 'dynamo' %}
-aws-config = "1"
-aws-sdk-dynamodb = "1"
+{%- endif %}
+
+{%- if auth %}
+
+# Authentication
+argon2 = "0.6"
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 {%- endif %}
 
 # Runtime, settings and errors
@@ -76,9 +81,7 @@ async-trait = "0.1"
 config = { version = "0.15", default-features = false }
 dotenvy = "0.15"
 jiff = "1"
-{%- if db != 'dynamo' %}
 secrecy = { version = "0.10", features = ["serde"] }
-{%- endif %}
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
 uuid = { version = "1", features = ["v4"] }
@@ -88,7 +91,7 @@ opentelemetry = "0.33"
 {%- if observability == 'complete' %}
 opentelemetry-appender-tracing = "0.33"
 {%- endif %}
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", {{ '"logs", ' if observability == 'complete' }}"metrics", "trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", {{ '"logs", ' if observability == 'complete' else '' }}"metrics", "trace"] }
 opentelemetry_sdk = "0.33"
 {%- if observability == 'complete' %}
 prometheus = { version = "0.14", default-features = false }
@@ -102,6 +105,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 {%- endif %}
 opentelemetry_sdk = { version = "0.33", features = ["testing"] }
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
 syn = { version = "3", features = ["full", "visit"] }
 
@@ -127,6 +131,13 @@ unused_async_trait_impl = "allow"
 [profile.dev]
 # Line numbers in backtraces, without the cost of full debug information.
 debug = "line-tables-only"
+
+{%- if auth %}
+# Hashing is slow on purpose; without optimisations it takes a second.
+[profile.dev.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+{%- endif %}
 
 [profile.release]
 lto = "thin"
