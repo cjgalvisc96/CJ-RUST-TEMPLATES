@@ -130,7 +130,7 @@ observability_engine:
   choices:
     Datadog: datadog
     Grafana: grafana
-  default: datadog
+  default: grafana
 
 rust_version:
   type: str

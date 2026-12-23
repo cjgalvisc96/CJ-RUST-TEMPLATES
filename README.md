@@ -23,7 +23,7 @@ There are two ways to use it: the **skill** (from any machine, no clone needed) 
 | `CONTAINER` | `docker` or `podman` — engine used by the local stack | `docker` |
 | `OWNER` | Environment: `local`, `dev` or `prod` | `local` |
 | `OBSERVABILITY` | `simple`: HTTP traces and metrics with one dashboard. `complete`: adds database spans, logs (Loki), a `/metrics` endpoint and more dashboards | `complete` |
-| `OBSERVABILITY_ENGINE` | Where telemetry goes: `datadog` (an OpenTelemetry Collector forwards to Datadog; needs `DD_API_KEY`) or `grafana` (local Tempo, Prometheus, Loki and Grafana with dashboards) | `datadog` |
+| `OBSERVABILITY_ENGINE` | Where telemetry goes: `grafana` (local Tempo, Prometheus, Loki and Grafana with dashboards) or `datadog` (an OpenTelemetry Collector forwards to Datadog; needs `DD_API_KEY`) | `grafana` |
 | `DESCRIPTION` | One-line project description | — |
 | `SETUP=false` | Only render the files (skip `cargo fetch`, `.env`, `git init`, first commit) | — |
 
@@ -104,7 +104,7 @@ describing layout, API and conventions.
 
 ### Datadog, simulated locally
 
-With the default engine, `datadog`, a generated project can be tested with no Datadog account: `DD_SIMULATE=true` in
+With `OBSERVABILITY_ENGINE=datadog`, a generated project can be tested with no Datadog account: `DD_SIMULATE=true` in
 `.env` sends everything to a local fake Datadog intake, and `task observability:check` sends a request
 round-trip and tells whether traces, metrics and logs arrive. It records what Datadog would receive; it has
 no Datadog screens.

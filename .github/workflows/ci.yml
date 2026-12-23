@@ -23,11 +23,11 @@ jobs:
         framework: [axum, actix, salvo]
         db: [postgres]
         observability: [simple, complete]
-        engine: [datadog]
+        engine: [grafana]
         migration: [sqlx]
         include:
-          - {framework: axum, db: postgres, observability: complete, engine: grafana, migration: atlas}
-          - {framework: axum, db: mongo, observability: complete, engine: datadog, migration: sqlx}
+          - {framework: axum, db: postgres, observability: complete, engine: datadog, migration: atlas}
+          - {framework: axum, db: mongo, observability: complete, engine: grafana, migration: sqlx}
           - {framework: axum, db: dynamo, observability: complete, engine: datadog, migration: sqlx}
     steps:
       - uses: actions/checkout@v4
