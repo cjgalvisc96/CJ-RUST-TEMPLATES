@@ -18,7 +18,7 @@ doctest = false
 [[bin]]
 name = "{{ app_name }}-api"
 path = "src/main.rs"
-{%- if migrations == 'sqlx' %}
+{%- if migrations in ['sqlx', 'embedded'] %}
 
 [[bin]]
 name = "{{ app_name }}-migrate"
@@ -52,20 +52,44 @@ utoipa-swagger-ui = { version = "10", features = ["vendored"] }
 validator = { version = "0.21", features = ["derive"] }
 
 # Database
-{%- if db == 'postgres' %}
+{%- if 'sqlserver' in db_kinds %}
+bb8 = "0.9"
+bb8-tiberius = { version = "0.17", default-features = false, features = ["tds73", "tls", "with-tokio"] }
+{%- endif %}
+{%- if 'clickhouse' in db_kinds %}
+clickhouse = { version = "0.15", features = ["rustls-tls-aws-lc", "rustls-tls-native-roots"] }
+{%- endif %}
+{%- if db == 'mongo' %}
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+{%- endif %}
+{%- if migrations == 'embedded' %}
+include_dir = "0.7"
+{%- endif %}
+{%- if 'mongo' in db_kinds %}
+mongodb = "3"
+{%- endif %}
+{%- if 'oracle' in db_kinds %}
+# Needs Oracle's client library to run: see docs/operations.md.
+oracle = "0.6"
+r2d2 = "0.8"
+r2d2-oracle = "0.7"
+{%- endif %}
+{%- if 'postgres' in db_kinds %}
 sqlx = { version = "0.9", default-features = false, features = [
+{%- if db_kind == 'postgres' %}
     "derive",
+{%- endif %}
 {%- if migrations == 'sqlx' %}
     "macros",
     "migrate",
 {%- endif %}
     "postgres",
     "runtime-tokio",
-    "tls-rustls-aws-lc-rs",
+    "tls-rustls-aws-lc-rs-native-roots",
 ] }
-{%- elif db == 'mongo' %}
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-mongodb = "3"
+{%- endif %}
+{%- if 'sqlserver' in db_kinds %}
+tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73"] }
 {%- endif %}
 
 {%- if auth %}
@@ -83,7 +107,7 @@ dotenvy = "0.15"
 jiff = "1"
 secrecy = { version = "0.10", features = ["serde"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"{{ ', "time"' if 'clickhouse' in db_kinds else '' }}] }
 uuid = { version = "1", features = ["v4"] }
 
 # Observability

@@ -1,6 +1,12 @@
 {%- set net = app_name ~ '-net' -%}
-{%- set steps = {'sqlx': 'migrations -> ', 'atlas': 'Atlas migrations -> ', 'none': ''}[migrations] -%}
-# Local stack: {{ db_title }} -> {{ steps }}API (hot reload).
+{%- macro address() -%}
+{%- for d in databases %}
+      {{ d.env }}_HOST: {{ d.service }}
+      {{ d.env }}_PORT: "{{ d.port }}"
+{%- endfor %}
+{%- endmacro -%}
+{%- set steps = {'sqlx': 'migrations -> ', 'embedded': 'migrations -> ', 'atlas': 'Atlas migrations -> ', 'none': ''}[migrations] -%}
+# Local stack: {{ db_titles }} -> {{ steps }}API (hot reload).
 # Bring it up with `task {{ container }}:up`.
 name: {{ app_name }}
 
@@ -13,8 +19,7 @@ services:
     image: local/{{ app_name }}:dev
     env_file: .env
     environment:
-      DB_HOST: db
-      DB_PORT: "{{ db_port }}"
+{{- address() }}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://{{ app_name }}-otel-collector:4317
     networks: [{{ net }}]
     container_name: {{ app_name }}-api
@@ -24,7 +29,7 @@ services:
       - ./src:/app/src:ro
     init: true
     depends_on:
-{%- if migrations == 'sqlx' %}
+{%- if migrations in ['sqlx', 'embedded'] %}
       migrate:
         condition: service_completed_successfully
 {%- elif migrations == 'atlas' %}
@@ -34,47 +39,86 @@ services:
       db:
         condition: service_healthy
 {%- endif %}
+{%- for d in databases if not d.main %}
+      {{ d.service }}:
+        condition: service_healthy
+{%- endfor %}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8000/health"]
       interval: 5s
       timeout: 5s
       retries: 5
       start_period: 120s # the first start may compile
+{%- for d in databases %}
 
-  db:
-    container_name: {{ app_name }}-db
+  {{ d.service }}:
+    container_name: {{ app_name }}-{{ d.service }}
     networks: [{{ net }}]
-{%- if db == 'postgres' %}
+{%- if d.engine in ['postgres', 'aurora'] %}
+{%- if d.engine == 'aurora' %}
+    # Aurora speaks the PostgreSQL protocol, so PostgreSQL stands in for it.
+{%- endif %}
     image: docker.io/library/postgres:17-alpine
     environment:
-      POSTGRES_DB: ${DB_NAME:-{{ db_name }}}
-      POSTGRES_USER: ${DB_USER:-{{ module_name }}}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
-    ports:
-      - "${HOST_DB_PORT:-5432}:5432"
+      POSTGRES_DB: ${{ '{' ~ d.env }}_NAME:-{{ db_name }}}
+      POSTGRES_USER: ${{ '{' ~ d.env }}_USER:-{{ d.user }}}
+      POSTGRES_PASSWORD: ${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
     volumes:
-      - {{ app_name }}-db-data:/var/lib/postgresql/data
+      - {{ app_name }}-{{ d.service }}-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-{%- elif db == 'mongo' %}
+{%- elif d.engine == 'mongo' %}
     image: docker.io/library/mongo:8
     environment:
-      MONGO_INITDB_ROOT_USERNAME: ${DB_USER:-{{ module_name }}}
-      MONGO_INITDB_ROOT_PASSWORD: ${DB_PASSWORD:-changeme}
-    ports:
-      - "${HOST_DB_PORT:-27017}:27017"
+      MONGO_INITDB_ROOT_USERNAME: ${{ '{' ~ d.env }}_USER:-{{ d.user }}}
+      MONGO_INITDB_ROOT_PASSWORD: ${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
     volumes:
-      - {{ app_name }}-db-data:/data/db
+      - {{ app_name }}-{{ d.service }}-data:/data/db
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 3s
-      timeout: 3s
-      retries: 20
+{%- elif d.engine == 'clickhouse' %}
+    image: docker.io/clickhouse/clickhouse-server:26.8
+    environment:
+      CLICKHOUSE_DB: ${{ '{' ~ d.env }}_NAME:-{{ db_name }}}
+      CLICKHOUSE_USER: ${{ '{' ~ d.env }}_USER:-{{ d.user }}}
+      CLICKHOUSE_PASSWORD: ${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
+    volumes:
+      - {{ app_name }}-{{ d.service }}-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--output-document=/dev/null", "http://127.0.0.1:8123/ping"]
+{%- elif d.engine == 'oracle' %}
+    # Oracle Database Free: no licence fee, for development and production alike.
+    image: docker.io/gvenzl/oracle-free:23-slim-faststart
+    environment:
+      ORACLE_PASSWORD: ${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
+      ORACLE_DATABASE: ${{ '{' ~ d.env }}_NAME:-{{ db_name }}}
+      APP_USER: ${{ '{' ~ d.env }}_USER:-{{ d.user }}}
+      APP_USER_PASSWORD: ${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
+    volumes:
+      - {{ app_name }}-{{ d.service }}-data:/opt/oracle/oradata
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh $$ORACLE_DATABASE"]
+{%- elif d.engine == 'sqlserver' %}
+    # Developer edition: free, but not for production.
+    image: mcr.microsoft.com/mssql/server:2025-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: ${{ '{' ~ d.env }}_PASSWORD:-{{ d.password }}}
+      DATABASE: ${{ '{' ~ d.env }}_NAME:-{{ db_name }}}
+    volumes:
+      - {{ app_name }}-{{ d.service }}-data:/var/opt/mssql
+    healthcheck:
+      # The image cannot create a database by itself, so the first check that connects does.
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -b -U sa -P $$MSSQL_SA_PASSWORD -Q \"IF DB_ID('$$DATABASE') IS NULL CREATE DATABASE [$$DATABASE]\""]
 {%- endif %}
-{%- if migrations == 'sqlx' %}
+      interval: 3s
+      timeout: {{ '10s' if d.engine in ['oracle', 'sqlserver'] else '3s' }}
+      retries: {{ '60' if d.engine in ['oracle', 'sqlserver'] else '20' }}
+    ports:
+      - "${HOST_{{ d.env }}_PORT:-{{ d.host_port }}}:{{ d.port }}"
+{%- endfor %}
+{%- if migrations in ['sqlx', 'embedded'] %}
 
   # One-shot: applies the SQL files of migrations/, embedded in the binary, before the API starts.
   migrate:
@@ -87,8 +131,7 @@ services:
     command: ["target/debug/{{ app_name }}-migrate"]
     env_file: .env
     environment:
-      DB_HOST: db
-      DB_PORT: "{{ db_port }}"
+{{- address() }}
     depends_on:
       db:
         condition: service_healthy
@@ -114,9 +157,10 @@ services:
     restart: "no"
 {%- endif %}
 
-volumes:
-  {{ app_name }}-db-data:
-    name: {{ app_name }}-db-data
+volumes:{% for d in databases %}
+  {{ app_name }}-{{ d.service }}-data:
+    name: {{ app_name }}-{{ d.service }}-data
+{%- endfor %}
 
 networks:
   {{ net }}:

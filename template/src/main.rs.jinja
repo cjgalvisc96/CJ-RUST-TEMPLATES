@@ -1,4 +1,4 @@
-{%- set pooled = observability == 'complete' and db == 'postgres' -%}
+{%- set pooled = observability == 'complete' and db_pooled -%}
 //! Entry point of the API (`{{ app_name }}-api`).
 
 use std::{net::TcpListener, sync::Arc};
@@ -18,7 +18,8 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", settings.api_port))?;
     let container = Arc::new(ApplicationContainer::new(settings)?);
 {%- if pooled %}
-    {{ module_name }}::platform::telemetry::observe_pool(container.shared.database.pool());
+    let database = container.shared.database.clone();
+    {{ module_name }}::platform::telemetry::observe_pool(move || database.usage());
 {%- endif %}
 
     // `docker stop` and Kubernetes send SIGTERM, Ctrl-C sends SIGINT: finish what is in flight.

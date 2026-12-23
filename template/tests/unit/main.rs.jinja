@@ -8,6 +8,9 @@ mod dummy_use_cases;
 mod events;
 mod fakes;
 mod identifiers;
+{% if migrations == 'embedded' -%}
+mod migrations;
+{% endif -%}
 mod platform;
 mod presentation;
 mod telemetry;

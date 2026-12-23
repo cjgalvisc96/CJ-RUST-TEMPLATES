@@ -5,7 +5,7 @@ description: >-
   CJ-RUST-TEMPLATES Copier template, into a new directory or a freshly created repository. Use when
   the user asks to create, generate, scaffold or bootstrap a new app/service/project from the
   template, e.g. `/create-app APP=my-app` or `/create-app APP=my-app FRAMEWORK=actix`.
-argument-hint: APP=<name> [FRAMEWORK=axum|actix|salvo] [RUST_VERSION=1.100.1] [GIT_REPO=github|gitlab] [DB=postgres|mongo] [DB_NAME=<name>] [DB_MIGRATION=sqlx|atlas] [AUTH=true|false] [AUTHORIZATION=true|false] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
+argument-hint: APP=<name> [FRAMEWORK=axum|actix|salvo] [RUST_VERSION=1.100.1] [GIT_REPO=github|gitlab] [DB=postgres|aurora|mongo|clickhouse|oracle|sqlserver[,...]] [DB_NAME=<name>] [DB_MIGRATION=sqlx|atlas] [AUTH=true|false] [AUTHORIZATION=true|false] [INFRA=true|false] [GITOPS=true|false] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=grafana|datadog] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
 ---
 
 # Skill: Create an App
@@ -25,11 +25,13 @@ Arguments: `$ARGUMENTS`
 | `FRAMEWORK` | `axum`, `actix` or `salvo`. Default: `axum`. |
 | `RUST_VERSION` | Rust version, `1.95` or newer, as `1.x` or `1.x.y`. Default: `1.100.1`. |
 | `GIT_REPO` | `github` or `gitlab`: which CI pipeline is generated. Default: `gitlab`. |
-| `DB` | `postgres` or `mongo`. Default: `postgres`. |
+| `DB` | `postgres`, `aurora`, `mongo`, `clickhouse`, `oracle` or `sqlserver`; or several separated by commas, the main one first. Default: `postgres`. |
 | `DB_NAME` | Database name (lowercase letters, digits, underscores). Default: `APP` with underscores. |
-| `DB_MIGRATION` | Migration tool for PostgreSQL: `sqlx` (hand-written up/down SQL, embedded in the binary) or `atlas` (SQL generated from a declarative schema, Atlas Community edition). Default: `sqlx`. Ignored by MongoDB. |
+| `DB_MIGRATION` | Migration tool for SQL databases: `sqlx` (hand-written up/down SQL, embedded in a binary; ClickHouse, Oracle and SQL Server get the same with a small runner of the project) or `atlas` (SQL generated from a declarative schema, Atlas Community edition; PostgreSQL and Aurora only). Default: `sqlx`. Ignored by MongoDB. |
 | `AUTH`, `AUTH_ENGINE` | `true` or `false`: users and login; the engine is `jwt`. Default: `false`. |
 | `AUTHORIZATION`, `AUTHORIZATION_ENGINE` | `true` or `false`: what each user may do; the engine is `rbac`. Needs `AUTH=true`. Default: `false`. |
+| `INFRA`, `INFRA_ENGINE` | `true` or `false`: AWS infrastructure in `infra/`; the engine is `terragrunt` or `opentofu`. Default: `false`, `terragrunt`. |
+| `GITOPS`, `GITOPS_ENGINE` | `true` or `false`: Kubernetes manifests in `gitops/`; the engine is `argo`. Default: `false`. |
 | `CONTAINER` | `docker` or `podman`: engine used by the local stack. Default: `docker`. |
 | `OWNER` | Environment: `local`, `dev` or `prod`. Default: `local`. |
 | `OBSERVABILITY` | `simple` (HTTP traces and metrics, one dashboard) or `complete` (adds database spans, logs, a `/metrics` endpoint and more dashboards). Default: `complete`. |
@@ -75,12 +77,15 @@ uvx --from 'copier>=9.5,<10' copier copy --trust --defaults --overwrite \
 - Add `-d rust_version=<RUST_VERSION>` when one was given (otherwise the template's default,
   1.100.1, applies). Versions below 1.95 are rejected: the dependencies need it.
 - Add `-d git_repo=<GIT_REPO>` when one was given. `gitlab` (the default) generates
-  `.gitlab-ci.yml`; `github` generates `.github/workflows/ci.yml` instead. If the destination is
+  `.gitlab-ci.yml`; `github` generates `.github/workflows/` instead. If the destination is
   a clone whose `origin` remote is on GitHub and no `GIT_REPO` was given, suggest `github`.
 - Add `-d db=<DB>`, `-d db_name=<DB_NAME>`, `-d container=<CONTAINER>`, `-d owner=<OWNER>` and
   `-d observability=<OBSERVABILITY>` when given (lowercase). Likewise
   `-d observability_engine=<OBSERVABILITY_ENGINE>`, `-d db_migration=<DB_MIGRATION>`, `-d auth=…`,
-  `-d auth_engine=…`, `-d authorization=…` and `-d authorization_engine=…`.
+  `-d auth_engine=…`, `-d authorization=…`, `-d authorization_engine=…`, `-d infra=…`, `-d infra_engine=…`,
+  `-d gitops=…` and `-d gitops_engine=…`.
+- For several databases, the first one is `-d db=<first>` and the others are a list:
+  `-d 'extra_dbs=[clickhouse, mongo]'`.
   Only these frameworks and databases exist: for any other, say so and stop.
 - Add `-d description="<DESCRIPTION>"` when one was given.
 - Prefix the command with `SETUP=false ` when the user asked for files only.
@@ -128,6 +133,7 @@ task                     # every task
 Mention that `dummy` is an example bounded context to copy, rename or delete, that the project
 carries its own agent harness (`.harness/`, linked from `.claude/`) with rules, skills
 (`add-bounded-context`, `add-use-case`) and specialists (`architect`, `tester`), and that
-`task template:update` brings later template versions into it. With `OWNER=dev` or `prod`, add that
+`task template:update` brings later template versions into it. With `INFRA` or `GITOPS`, point to
+`docs/deployment.md`, whose first steps (accounts, approvals) only a person can do. With `OWNER=dev` or `prod`, add that
 the development secrets in `.env` (`DB_PASSWORD`, `JWT_SECRET`) must be changed first: the app
 refuses to start on them.

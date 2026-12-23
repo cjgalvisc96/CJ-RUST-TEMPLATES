@@ -1,0 +1,109 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+//! Dummy persistence on ClickHouse.
+
+use async_trait::async_trait;
+use clickhouse::{Client, Row};
+use serde::Deserialize;
+
+use crate::contexts::{
+    dummy::domain::{
+        entities::{Dummy, DummyId},
+        errors::dummy_not_found,
+        repositories::DummyRepository,
+    },
+    shared::{
+        domain::errors::DomainError,
+        infrastructure::{{ '{clickhouse::Database, spans::traced}' if complete else 'clickhouse::Database' }},
+    },
+};
+
+#[derive(Row, Deserialize)]
+struct DummyRow {
+    id: String,
+    name: String,
+    description: String,
+}
+
+impl TryFrom<DummyRow> for Dummy {
+    type Error = DomainError;
+
+    fn try_from(row: DummyRow) -> Result<Self, Self::Error> {
+        Self::restore(row.id.parse()?, &row.name, &row.description)
+    }
+}
+
+pub struct ClickHouseDummyRepository {
+    client: Client,
+}
+
+impl ClickHouseDummyRepository {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            client: database.client().clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl DummyRepository for ClickHouseDummyRepository {
+    async fn add(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let insert = "INSERT INTO dummies (id, name, description) VALUES (?, ?, ?)";
+        let statement = self
+            .client
+            .query(insert)
+            .bind(dummy.id().as_str())
+            .bind(dummy.name())
+            .bind(dummy.description());
+        {{ run('INSERT dummies', 'statement.execute()') }}?;
+        Ok(())
+    }
+
+    async fn get(&self, id: &DummyId) -> Result<Option<Dummy>, DomainError> {
+        let select = "SELECT ?fields FROM dummies WHERE id = ? AND deleted_at IS NULL LIMIT 1";
+        let query = self.client.query(select).bind(id.as_str());
+        let row = {{ run('SELECT dummies', 'query.fetch_optional::<DummyRow>()') }}?;
+        row.map(Dummy::try_from).transpose()
+    }
+
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Dummy>, DomainError> {
+        let select = "SELECT ?fields FROM dummies WHERE deleted_at IS NULL \
+                      ORDER BY created_at, id LIMIT ? OFFSET ?";
+        let query = self.client.query(select).bind(limit).bind(offset);
+        let rows = {{ run('SELECT dummies', 'query.fetch_all::<DummyRow>()') }}?;
+        rows.into_iter().map(Dummy::try_from).collect()
+    }
+
+    async fn count(&self) -> Result<u64, DomainError> {
+        let count = "SELECT count() FROM dummies WHERE deleted_at IS NULL";
+        let query = self.client.query(count);
+        Ok({{ run('COUNT dummies', 'query.fetch_one::<u64>()') }}?)
+    }
+
+    async fn update(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        // ClickHouse does not say how many rows an update changed.
+        if self.get(dummy.id()).await?.is_none() {
+            return Err(dummy_not_found(dummy.id().as_str()));
+        }
+        let update = "UPDATE dummies SET name = ?, description = ?, updated_at = now64(6) \
+                      WHERE id = ? AND deleted_at IS NULL";
+        let statement = self
+            .client
+            .query(update)
+            .bind(dummy.name())
+            .bind(dummy.description())
+            .bind(dummy.id().as_str());
+        {{ run('UPDATE dummies', 'statement.execute()') }}?;
+        Ok(())
+    }
+
+    async fn delete(&self, id: &DummyId) -> Result<(), DomainError> {
+        let delete = "UPDATE dummies SET deleted_at = now64(6) WHERE id = ? AND deleted_at IS NULL";
+        let statement = self.client.query(delete).bind(id.as_str());
+        {{ run('DELETE dummies', 'statement.execute()') }}?;
+        Ok(())
+    }
+}

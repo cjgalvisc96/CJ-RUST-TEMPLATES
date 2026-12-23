@@ -2,14 +2,14 @@
 
 {{ description }}
 
-A modular monolith on **{{ framework_title }}** and **{{ db_title }}**, organised by bounded
+A modular monolith on **{{ framework_title }}** and **{{ db_titles }}**, organised by bounded
 context and layered the Domain-Driven Design way.
 
 ## Quick start
 
 ```bash
 task env:create          # cargo tools, dependencies, .env
-task {{ container }}:up           # {{ db_title }} and the API on http://localhost:8000
+task {{ container }}:up           # {{ db_titles }} and the API on http://localhost:8000
 task {{ container }}:smoke        # /health and a create/list round-trip
 task check:all           # lint, types, dead code, security, tests + coverage, architecture
 ```
@@ -32,3 +32,4 @@ task check:all           # lint, types, dead code, security, tests + coverage, a
 - [Architecture](architecture.md) — the layers, what may import what, and how to add code.
 - [Development](development.md) — everyday tasks, tests and the quality gates.
 - [Operations](operations.md) — containers, the database, configuration and observability.
+- [Deployment](deployment.md) — from a push to `main` to a running service.

@@ -4,25 +4,38 @@ use std::sync::Arc;
 
 use crate::contexts::shared::{
     domain::events::EventPublisher,
-    infrastructure::{
-        database::{Database, UnitOfWork},
-        event_bus::InMemoryEventPublisher,
-    },
+    infrastructure::{event_bus::InMemoryEventPublisher, {{ db_kinds | join(', ') }}},
 };
 
 pub struct SharedContainer {
-    pub database: Database,
-    pub unit_of_work: UnitOfWork,
+{%- for d in databases %}
+    pub {{ d.provider }}: {{ d.kind }}::Database,
+    pub {{ d.uow }}: {{ d.kind }}::UnitOfWork,
+{%- endfor %}
     pub event_publisher: Arc<dyn EventPublisher>,
 }
 
 impl SharedContainer {
     #[must_use]
-    pub fn new(database: Database) -> Self {
+    pub fn new(
+{%- for d in databases %}
+        {{ d.provider }}: {{ d.kind }}::Database,
+{%- endfor %}
+    ) -> Self {
         Self {
-            unit_of_work: {{ 'UnitOfWork::new(&database)' if db == 'postgres' else 'UnitOfWork' }},
+{%- for d in databases %}
+            {{ d.uow }}: {{ d.kind }}::UnitOfWork{{ '::new(&' ~ d.provider ~ ')' if d.kind in ['postgres', 'oracle', 'sqlserver'] else '' }},
+{%- endfor %}
             event_publisher: Arc::new(InMemoryEventPublisher::default()),
-            database,
+{%- for d in databases %}
+            {{ d.provider }},
+{%- endfor %}
         }
+    }
+
+    pub async fn close(&self) {
+{%- for d in databases %}
+        self.{{ d.provider }}.close().await;
+{%- endfor %}
     }
 }

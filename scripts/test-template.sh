@@ -7,6 +7,7 @@
 #   task test OBSERVABILITY=simple     with the simple observability setup
 #   task test OBSERVABILITY_ENGINE=datadog   with Datadog instead of the Grafana stack
 #   task test DB_MIGRATION=atlas       with Atlas migrations instead of sqlx
+#   task test DB=postgres,clickhouse   with several databases
 #   task test AUTH=true AUTHORIZATION=true   with users and roles
 #
 # Each app needs its database: the gate starts it in a container, which is removed at the end.
@@ -30,11 +31,11 @@ for framework in "${frameworks[@]}"; do
     "$TEMPLATE_DIR/scripts/create-app.sh"
   # The generator's variables (OWNER, DB_NAME...) are also settings of the generated
   # app, so they must not leak into its test run.
-  (cd "$workdir/demo-$framework" &&
-    env -u APP -u FRAMEWORK -u RUST_VERSION -u GIT_REPO -u DB -u DB_NAME -u DB_MIGRATION \
-      -u AUTH -u AUTH_ENGINE -u AUTHORIZATION -u AUTHORIZATION_ENGINE -u CONTAINER \
-      -u OWNER -u OBSERVABILITY -u OBSERVABILITY_ENGINE -u OUTPUT -u DEST -u DESCRIPTION -u SETUP -u TEMPLATE task check:all
+  (cd "$workdir/demo-$framework"
+    engine="${CONTAINER:-docker}"
+    unset APP FRAMEWORK RUST_VERSION GIT_REPO DB DB_NAME DB_MIGRATION AUTH AUTH_ENGINE AUTHORIZATION AUTHORIZATION_ENGINE CONTAINER OWNER OBSERVABILITY OBSERVABILITY_ENGINE INFRA INFRA_ENGINE GITOPS GITOPS_ENGINE OUTPUT DEST DESCRIPTION SETUP TEMPLATE
+    task check:all
     # The next app publishes its database on the same port.
-    task "${CONTAINER:-docker}:down")
+    task "$engine:down")
 done
 echo "All generated projects pass their quality gate: ${frameworks[*]}"

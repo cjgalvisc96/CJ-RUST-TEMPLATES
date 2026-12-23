@@ -98,11 +98,12 @@ async fn register_log_in_and_read_ones_own_user() {
 
 #[tokio::test]
 async fn an_address_registers_once() {
-    on_api(async |api, container| {
+    on_api(async |api, {{ '_' if db == 'clickhouse' else 'container' }}| {
         let first = api.auth("register", &ana()).await;
         assert_eq!(first.status(), StatusCode::CREATED);
         let again = api.auth("register", &ana_but("email", "ANA@example.com")).await;
         assert_eq!(json_of(again, StatusCode::CONFLICT).await["error"], "conflict");
+{%- if db != 'clickhouse' %}
         // A violation of anything else is not reported as a taken address.
         let repository = &container.auth.repository;
         let unit_of_work = &container.shared.unit_of_work;
@@ -110,6 +111,7 @@ async fn an_address_registers_once() {
         unit_of_work.run(repository.add(&user)).await.unwrap();
         user.email = "carol@example.com".to_owned();
         assert!(unit_of_work.run(repository.add(&user)).await.is_err());
+{%- endif %}
     })
     .await;
 }

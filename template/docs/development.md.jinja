@@ -16,7 +16,7 @@ once: `systemctl --user enable --now podman.socket`.
 |------|--------------|
 | `task env:create` | Install the cargo tools the tasks use, download dependencies, seed `.env` |
 | `task run` | Run the API on the host with hot reload (needs the database up) |
-| `task {{ container }}:up` | Start {{ db_title }} and the API in containers |
+| `task {{ container }}:up` | Start {{ db_titles }} and the API in containers |
 | `task fix:linter` | Auto-fix lint issues and format |
 | `task check:all` | Every gate: lint, types, dead code, security, tests + coverage, architecture |
 | `task docs:serve` | Serve this documentation on http://127.0.0.1:8001 |
@@ -31,7 +31,7 @@ once: `systemctl --user enable --now podman.socket`.
 
 Integration tests run on the **real {{ db_title }}**, so what they prove holds in production. The
 tasks start the local one (`task test:db`) by themselves; in CI (`CI` set) they expect the pipeline's
-service. Each test gets its own {{ 'database, migrated from scratch and' if db == 'postgres' else 'database,' }} dropped afterwards, and calls
+service. Each test gets its own {{ 'schema, migrated from scratch and' if db == 'oracle' else 'database,' if db == 'mongo' else 'database, migrated from scratch and' }} dropped afterwards, and calls
 the API over HTTP on a free port.
 
 ```bash
@@ -54,6 +54,12 @@ task test:coverage       # fails under 95 % of lines
 | `task test:coverage` | nextest + cargo-llvm-cov |
 | `task check:files` | trivy: committed secrets, insecure configuration |
 | `task check:image` | trivy, on the production image |
+{%- if infra %}
+| `task infra:check` | {{ 'terragrunt and terraform' if infra_engine == 'terragrunt' else 'tofu' }}: formatting and validity; trivy: insecure settings |
+{%- endif %}
+{%- if gitops %}
+| `task gitops:check` | kustomize and kubeconform: valid Kubernetes; trivy: insecure settings |
+{%- endif %}
 {%- if migrations == 'atlas' %}
 | `task atlas:check` | every change of `migrations/schema.sql` has its migration |
 {%- endif %}

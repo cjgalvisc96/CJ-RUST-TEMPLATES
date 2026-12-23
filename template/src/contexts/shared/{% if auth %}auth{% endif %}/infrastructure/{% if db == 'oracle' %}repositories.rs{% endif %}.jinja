@@ -1,0 +1,91 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+{%- set columns = 'id, email, password_hash' ~ (', role' if authorization else '') -%}
+//! User persistence on Oracle.
+
+use async_trait::async_trait;
+
+use crate::contexts::shared::{
+    auth::domain::{
+        entities::{User, UserId},
+        repositories::UserRepository,
+    },
+    domain::errors::DomainError,
+    infrastructure::{{ '{oracle::current_transaction, spans::traced}' if complete else 'oracle::current_transaction' }},
+};
+
+type UserRow = (String, String, String{{ ', String' if authorization else '' }});
+
+fn user((id, email, password_hash{{ ', role' if authorization else '' }}): UserRow) -> Result<User, DomainError> {
+    Ok(User {
+        id: id.parse()?,
+        email,
+        password_hash,
+{%- if authorization %}
+        role: role.parse()?,
+{%- endif %}
+    })
+}
+
+async fn find(select: &'static str, value: String) -> Result<Option<User>, DomainError> {
+    let query = current_transaction()?.run(move |connection| {
+        let mut rows = connection.query_as::<UserRow>(select, &[&value])?;
+        rows.next().transpose()
+    });
+    let row = {{ run('SELECT users', 'query') }}?;
+    row.map(user).transpose()
+}
+
+/// ORA-00001: a value that must be unique is there already.
+fn is_duplicate(error: &oracle::Error) -> bool {
+    error.db_error().is_some_and(|error| error.code() == 1)
+}
+
+pub struct OracleUserRepository;
+
+#[async_trait]
+impl UserRepository for OracleUserRepository {
+    async fn add(&self, user: &User) -> Result<(), DomainError> {
+        let id = user.id.to_string();
+        let (email, password_hash) = (user.email.clone(), user.password_hash.clone());
+{%- if authorization %}
+        let role = user.role.to_string();
+{%- endif %}
+        let insert = current_transaction()?.run(move |connection| {
+            let insert = "INSERT INTO users ({{ columns }}) VALUES (:1, :2, :3{{ ', :4' if authorization else '' }})";
+            connection.execute(insert, &[&id, &email, &password_hash{{ ', &role' if authorization else '' }}])?;
+            Ok(())
+        });
+        match {{ run('INSERT users', 'insert') }} {
+            Ok(()) => Ok(()),
+            Err(error) if is_duplicate(&error) => Err(DomainError::Conflict(
+                "This email address is already registered".to_owned(),
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn get(&self, id: &UserId) -> Result<Option<User>, DomainError> {
+        let select = "SELECT {{ columns }} FROM users WHERE id = :1 AND deleted_at IS NULL";
+        find(select, id.to_string()).await
+    }
+
+    async fn get_by_email(&self, email: &str) -> Result<Option<User>, DomainError> {
+        let select = "SELECT {{ columns }} FROM users WHERE email = :1 AND deleted_at IS NULL";
+        find(select, email.to_owned()).await
+    }
+{%- if authorization %}
+
+    async fn set_role(&self, user: &User) -> Result<(), DomainError> {
+        let (id, role) = (user.id.to_string(), user.role.to_string());
+        let update = current_transaction()?.run(move |connection| {
+            let update = "UPDATE users SET role = :1, updated_at = SYSTIMESTAMP WHERE id = :2";
+            connection.execute(update, &[&role, &id])?;
+            Ok(())
+        });
+        Ok({{ run('UPDATE users', 'update') }}?)
+    }
+{%- endif %}
+}

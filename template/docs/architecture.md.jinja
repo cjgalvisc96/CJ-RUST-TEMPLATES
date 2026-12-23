@@ -98,6 +98,9 @@ Every other route of the API needs `Authorization: Bearer <access token>` and an
 one: its handler takes a `Caller`, and a test checks that no route forgot to. Passwords are stored as Argon2id hashes. Tokens are JWTs signed with `JWT_SECRET`, so checking
 one takes no database query; the price is that a token cannot be revoked before it expires. Changing
 `JWT_SECRET` ends every session at once.
+{%- if db == 'clickhouse' %} ClickHouse has no unique constraints, so two simultaneous
+registrations of one address can both succeed: for real users, make a transactional database the main one.
+{%- endif %}
 {% if authorization %}
 Each user has one **role**, and `contexts/shared/authorization/domain/entities.rs` says what each role
 may do:
@@ -123,16 +126,16 @@ and limiting login attempts (do that in the gateway or load balancer in front of
    `container.shared.unit_of_work.run(command)`.
 3. The use case works on the domain entity and talks to the **repository port**.
 4. The container supplied the {{ db_title }} repository behind that port.
-{%- if db == 'postgres' %} It runs its statements on
+{%- if db_pooled %} It runs its statements on
    the transaction of the Unit of Work (`current_transaction()`), which commits when the use case
    succeeds and rolls back when it fails or its request is dropped.
 {%- endif %}
 5. Domain errors are translated to HTTP statuses in one place (`presentation/api/errors.rs`). What
    an adapter failed with is logged with its causes, and answered as a plain `500`.
-{%- if db == 'postgres' %}
+{%- if db != 'mongo' %}
 
-SQL is written as plain queries (`sqlx::query_as`), so building needs no database. The integration
-tests run every one of them against a real PostgreSQL.
+SQL is written as plain queries{{ ' (`sqlx::query_as`)' if db_kind == 'postgres' else '' }}, so building needs no database. The integration
+tests run every one of them against a real {{ 'PostgreSQL' if db_kind == 'postgres' else db_title }}.
 {%- endif %}
 
 ## Adding code

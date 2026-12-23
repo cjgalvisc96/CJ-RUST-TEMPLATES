@@ -1,0 +1,62 @@
+//! Dependency health check backing `GET /health` — framework-agnostic.
+
+use serde::Serialize;
+use utoipa::ToSchema;
+
+use crate::{
+    contexts::shared::domain::errors::DomainError, platform::container::ApplicationContainer,
+};
+
+#[derive(Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Health {
+    /// `ok` or `degraded`.
+    #[schema(value_type = String)]
+    pub status: &'static str,
+    pub checks: Checks,
+}
+
+/// `ok` or `error` for each dependency; the cause is in the logs.
+#[derive(Debug, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Checks {
+{%- for d in databases %}
+    /// {{ d.title }}
+    #[schema(value_type = String)]
+    pub {{ d.provider }}: &'static str,
+{%- endfor %}
+}
+
+/// The `(status, body)` of the health endpoint: `503` when a dependency is down.
+pub async fn check_health(container: &ApplicationContainer) -> (u16, Health) {
+    let shared = &container.shared;
+{%- if databases | length == 1 %}
+    let database = check("database", shared.database.ping()).await;
+    let healthy = database == "ok";
+    let checks = Checks { database };
+{%- else %}
+    let results = tokio::join!(
+{%- for d in databases %}
+        check("{{ d.provider }}", shared.{{ d.provider }}.ping()),
+{%- endfor %}
+    );
+    let checks = Checks {
+{%- for d in databases %}
+        {{ d.provider }}: results.{{ loop.index0 }},
+{%- endfor %}
+    };
+    let healthy = [{% for d in databases %}{{ ', ' if not loop.first else '' }}results.{{ loop.index0 }}{% endfor %}]
+        .iter()
+        .all(|result| *result == "ok");
+{%- endif %}
+    let (code, status) = if healthy { (200, "ok") } else { (503, "degraded") };
+    (code, Health { status, checks })
+}
+
+async fn check(name: &str, ping: impl Future<Output = Result<(), DomainError>>) -> &'static str {
+    match ping.await {
+        Ok(()) => "ok",
+        Err(error) => {
+            tracing::error!(database = name, error = error.report(), "health.database_down");
+            "error"
+        }
+    }
+}

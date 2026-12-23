@@ -4,12 +4,18 @@ use std::{net::TcpListener, panic::AssertUnwindSafe, sync::Arc, thread};
 
 use config::Environment;
 use futures_util::FutureExt;
+{%- if db == 'oracle' %}
+use secrecy::ExposeSecret;
+{%- endif %}
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use {{ module_name }}::{
 {%- if auth %}
     contexts::shared::{ {{- 'auth::domain::entities::User, authorization::domain::entities::Role' if authorization else 'auth::domain::entities::User' }}},
+{%- endif %}
+{%- if migrations == 'embedded' %}
+    contexts::shared::infrastructure::migrations,
 {%- endif %}
     platform::{config::Settings, container::ApplicationContainer},
     presentation::api::app::serve,
@@ -24,7 +30,7 @@ pub(crate) fn settings() -> Settings {
     let source = Environment::default().source(Some(variables.chain([local]).collect()));
     Settings::from_source(source).unwrap()
 }
-{% if db == 'postgres' %}
+{% if db_kind == 'postgres' %}
 /// Run `test` on a throwaway, migrated database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
     let admin = ApplicationContainer::new(settings()).unwrap();
@@ -54,11 +60,11 @@ async fn execute(container: &ApplicationContainer, statement: String) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
         .execute(container.shared.database.pool())
         .await
-        .expect("PostgreSQL is not reachable — task test:db starts it");
+        .expect("{{ db_title }} is not reachable — task test:db starts it");
 }
 {% if migrations == 'sqlx' %}
 async fn migrate(container: &ApplicationContainer) {
-    {{ module_name }}::contexts::shared::infrastructure::database::MIGRATOR
+    {{ module_name }}::contexts::shared::infrastructure::postgres::MIGRATOR
         .run(container.shared.database.pool())
         .await
         .unwrap();
@@ -77,6 +83,88 @@ async fn migrate(container: &ApplicationContainer) {
     }
 }
 {%- endif %}
+{%- elif migrations == 'embedded' %}
+/// Run `test` on a throwaway, migrated {{ 'schema' if db == 'oracle' else 'database' }}, which is dropped even when the test fails.
+pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
+{%- if db == 'oracle' %}
+    // In Oracle a schema is a user, and only an administrator creates one.
+    let admin = ApplicationContainer::new(Settings {
+        db_user: "system".to_owned(),
+        ..settings()
+    });
+    let admin = admin.unwrap();
+    let name = format!("test_{}", Uuid::new_v4().simple());
+    let password = settings().db_password;
+    let password = password.expose_secret();
+    execute(&admin, &format!("CREATE USER {name} IDENTIFIED BY \"{password}\" QUOTA UNLIMITED ON users")).await;
+    execute(&admin, &format!("GRANT CREATE SESSION, CREATE TABLE TO {name}")).await;
+
+    let container = ApplicationContainer::new(Settings {
+        db_user: name.clone(),
+        db_pool_max_connections: 4,
+        ..settings()
+    });
+{%- else %}
+    let admin = ApplicationContainer::new(settings()).unwrap();
+    let name = format!("test_{}", Uuid::new_v4().simple());
+    execute(&admin, &format!("CREATE DATABASE {name}")).await;
+
+    let container = ApplicationContainer::new(Settings {
+        db_name: name.clone(),
+        ..settings()
+    });
+{%- endif %}
+    let container = Arc::new(container.unwrap());
+    let outcome = AssertUnwindSafe(async {
+        migrations::apply(&container.shared.database).await.unwrap();
+        test(Arc::clone(&container)).await;
+    })
+    .catch_unwind()
+    .await;
+
+    container.close().await;
+{%- if db == 'clickhouse' %}
+    execute(&admin, &format!("DROP DATABASE {name}")).await;
+{%- elif db == 'sqlserver' %}
+    // Disconnects whoever is still there.
+    let disconnect = format!("ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE");
+    execute(&admin, &format!("{disconnect}; DROP DATABASE {name}")).await;
+{%- else %}
+    drop(container);
+    execute(&admin, &drop_user(&name)).await;
+{%- endif %}
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+{%- if db == 'oracle' %}
+
+/// Drop a user with everything it owns, once its sessions are gone.
+fn drop_user(name: &str) -> String {
+    let user = name.to_uppercase();
+    format!(
+        "DECLARE gone_yet EXCEPTION; PRAGMA EXCEPTION_INIT(gone_yet, -1940); \
+         BEGIN \
+         FOR attempt IN 1 .. 50 LOOP \
+         BEGIN EXECUTE IMMEDIATE 'DROP USER {user} CASCADE'; RETURN; \
+         EXCEPTION WHEN gone_yet THEN \
+         FOR s IN (SELECT sid, serial# FROM v$session WHERE username = '{user}') LOOP \
+         BEGIN EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''' || s.sid || ',' || s.serial# || ''' IMMEDIATE'; \
+         EXCEPTION WHEN OTHERS THEN NULL; END; \
+         END LOOP; \
+         DBMS_SESSION.SLEEP(0.1); \
+         END; \
+         END LOOP; \
+         RAISE_APPLICATION_ERROR(-20000, 'user {user} is still connected'); \
+         END;"
+    )
+}
+{%- endif %}
+
+async fn execute(container: &ApplicationContainer, statement: &str) {
+    let done = container.shared.database.execute(statement).await;
+    done.expect("{{ db_title }} is not reachable — task test:db starts it");
+}
 {%- elif db == 'mongo' %}
 /// Run `test` on a throwaway database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {

@@ -1,0 +1,40 @@
+//! The databases next to the main one: each is wired, answers, and has its unit of work.
+
+use crate::support::with_container;
+{%- for d in databases if not d.main %}
+
+#[tokio::test]
+async fn {{ d.engine }}_has_its_own_unit_of_work() {
+{%- if d.kind in ['postgres', 'oracle', 'sqlserver'] %}
+    use {{ module_name }}::contexts::shared::infrastructure::{{ d.kind }}::current_transaction;
+{% endif %}
+    with_container(async |container| {
+        container.shared.{{ d.provider }}.ping().await.unwrap();
+        let operation = async {
+{%- if d.kind == 'postgres' %}
+            let mut transaction = current_transaction().await?;
+            let one = sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&mut **transaction);
+            Ok(one.await?)
+{%- elif d.kind == 'mongo' %}
+            let things = container.shared.{{ d.provider }}.collection::<()>("things");
+            assert_eq!(things.name(), "things");
+            Ok(1)
+{%- elif d.kind == 'clickhouse' %}
+            let one = container.shared.{{ d.provider }}.client().query("SELECT 1");
+            Ok(one.fetch_one::<u8>().await?)
+{%- elif d.kind == 'oracle' %}
+            let one = current_transaction()?.run(|connection| {
+                connection.query_row_as::<i32>("SELECT 1 FROM dual", &[])
+            });
+            Ok(one.await?)
+{%- elif d.kind == 'sqlserver' %}
+            let mut transaction = current_transaction().await?;
+            let row = transaction.simple_query("SELECT 1").await?.into_row().await?;
+            Ok(row.and_then(|row| row.get::<i32, _>(0)).unwrap_or_default())
+{%- endif %}
+        };
+        assert_eq!(container.shared.{{ d.uow }}.run(operation).await.unwrap(), 1);
+    })
+    .await;
+}
+{%- endfor %}

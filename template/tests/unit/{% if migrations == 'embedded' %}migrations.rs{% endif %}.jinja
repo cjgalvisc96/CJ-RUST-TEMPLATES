@@ -1,0 +1,10 @@
+use {{ module_name }}::contexts::shared::infrastructure::migrations::statements;
+
+#[test]
+fn a_file_is_split_into_its_statements() {
+    let plain = "-- Two; statements;\nCREATE TABLE a (\n    b int\n);\nDROP TABLE c;\n";
+    let expected = ["CREATE TABLE a (\n    b int\n)", "DROP TABLE c"];
+    assert_eq!(statements(plain), expected);
+    let blocks = "BEGIN\n    x;\nEND;\n/\nDROP TABLE c\n/\n";
+    assert_eq!(statements(blocks), ["BEGIN\n    x;\nEND;", "DROP TABLE c"]);
+}

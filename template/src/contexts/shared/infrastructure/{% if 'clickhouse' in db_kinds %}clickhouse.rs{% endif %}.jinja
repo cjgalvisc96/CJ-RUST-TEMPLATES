@@ -1,0 +1,74 @@
+//! ClickHouse persistence (the official client, over HTTP) and the Unit of Work.
+
+use std::time::Duration;
+
+use clickhouse::Client;
+
+use crate::contexts::shared::domain::errors::DomainError;
+
+/// Fail fast when the database does not answer.
+const PING_TIMEOUT: Duration = Duration::from_secs(3);
+
+impl From<clickhouse::error::Error> for DomainError {
+    fn from(error: clickhouse::error::Error) -> Self {
+        Self::unexpected(error)
+    }
+}
+
+#[derive(Clone)]
+pub struct Database {
+    client: Client,
+}
+
+impl Database {
+    /// The client keeps its own connections, and opens them on demand.
+    #[must_use]
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    pub async fn ping(&self) -> Result<(), DomainError> {
+        let ping = self.client.query("SELECT 1").execute();
+        let answer = tokio::time::timeout(PING_TIMEOUT, ping).await;
+        Ok(answer.map_err(DomainError::unexpected)??)
+    }
+{%- if migrations == 'embedded' and db_kind == 'clickhouse' %}
+
+    /// Run one statement of a migration.
+    pub async fn execute(&self, statement: &str) -> Result<(), DomainError> {
+        // The client takes `?` for a parameter; here there are none.
+        let statement = statement.replace('?', "??");
+        Ok(self.client.query(&statement).execute().await?)
+    }
+
+    /// The text in the first column of every row.
+    pub async fn texts(&self, query: &str) -> Result<Vec<String>, DomainError> {
+        Ok(self.client.query(query).fetch_all::<String>().await?)
+    }
+{%- endif %}
+
+    #[allow(clippy::unused_async, reason = "same interface whatever the database")]
+    pub async fn close(&self) {}
+}
+
+/// The boundary of one operation.
+///
+/// ClickHouse has no transactions: each statement is permanent as soon as it runs, so this only
+/// marks the boundary. Keep an operation to one write.
+#[derive(Clone, Default)]
+pub struct UnitOfWork;
+
+impl UnitOfWork {
+    #[allow(clippy::unused_self, reason = "same interface whatever the database")]
+    pub async fn run<T>(
+        &self,
+        operation: impl Future<Output = Result<T, DomainError>>,
+    ) -> Result<T, DomainError> {
+        operation.await
+    }
+}

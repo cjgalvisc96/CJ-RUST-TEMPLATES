@@ -43,13 +43,13 @@ contexts/<name>/
 
 1. **`domain/`** — pure Rust: the aggregate, its id, its errors and the repository trait.
 2. **`application/`** — use cases that depend only on the domain traits.
-{%- if db == 'postgres' %}
-3. **`infrastructure/`** — a private `#[derive(FromRow)]` row that converts to the entity, and the
+{%- if db_pooled %}
+3. **`infrastructure/`** — {{ 'a private `#[derive(FromRow)]` row' if db_kind == 'postgres' else 'a private function' }} that converts {{ 'to' if db_kind == 'postgres' else 'a row to' }} the entity, and the
    repository, which runs its statements on `current_transaction()`
-   (`contexts/shared/infrastructure/database.rs`).
-{%- elif db == 'mongo' %}
-3. **`infrastructure/`** — a private serde document that converts to the entity, and the repository,
-   built on `Database::collection` (`contexts/shared/infrastructure/database.rs`).
+   (`contexts/shared/infrastructure/{{ db_kind }}.rs`).
+{%- else %}
+3. **`infrastructure/`** — a private serde {{ 'document' if db == 'mongo' else 'row' }} that converts to the entity, and the repository,
+   built on `Database::{{ 'collection' if db == 'mongo' else 'client' }}` (`contexts/shared/infrastructure/{{ db_kind }}.rs`).
 {%- endif %}
 
 ### 3. Schema
@@ -57,6 +57,9 @@ contexts/<name>/
 {% if migrations == 'sqlx' -%}
 `task sqlx:new NAME=add_<name>` creates an up/down pair under `migrations/`; write both. Every table
 carries the base columns of the baseline: prefixed id, timestamps, soft delete.
+{%- elif migrations == 'embedded' -%}
+`task migrations:new NAME=add_<name>` creates an up/down pair under `migrations/`; write both, with one
+change each. Every table carries the base columns of the baseline: prefixed id, timestamps, soft delete.
 {%- elif migrations == 'atlas' -%}
 Add the table to `migrations/schema.sql`, with the base columns of `dummies`, then
 `task atlas:diff NAME=add_<name>` generates the migration; review it before committing.

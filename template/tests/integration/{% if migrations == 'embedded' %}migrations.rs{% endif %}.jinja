@@ -1,0 +1,35 @@
+//! The migrations, against the real {{ db_title }}.
+
+use {{ module_name }}::contexts::shared::infrastructure::migrations;
+
+use crate::support::with_container;
+
+#[tokio::test]
+async fn every_migration_can_be_undone_and_applied_again() {
+    with_container(async |container| {
+        let database = &container.shared.database;
+        let tables = "{{ {'clickhouse': "SELECT name FROM system.tables WHERE database = currentDatabase() AND name <> 'schema_migrations'", 'oracle': "SELECT table_name FROM user_tables WHERE table_name <> 'SCHEMA_MIGRATIONS'", 'sqlserver': "SELECT name FROM sys.tables WHERE name <> 'schema_migrations'"}[db] }}";
+        let migrated = database.texts(tables).await.unwrap().len();
+        assert!(migrated > 0);
+        while migrations::revert(database).await.unwrap().is_some() {}
+        let left = database.texts(tables).await.unwrap();
+        assert!(left.is_empty(), "a down file leaves {left:?} behind");
+        assert!(!migrations::pending(database).await.unwrap().is_empty());
+        migrations::apply(database).await.unwrap();
+        assert_eq!(database.texts(tables).await.unwrap().len(), migrated);
+        assert!(migrations::apply(database).await.unwrap().is_empty(), "nothing is pending");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_schema_newer_than_the_program_is_refused() {
+    with_container(async |container| {
+        let database = &container.shared.database;
+        let newer = "INSERT INTO schema_migrations (version) VALUES ('29990101000000_later')";
+        database.execute(newer).await.unwrap();
+        let error = migrations::apply(database).await.unwrap_err();
+        assert!(error.to_string().contains("29990101000000_later"), "{error}");
+    })
+    .await;
+}

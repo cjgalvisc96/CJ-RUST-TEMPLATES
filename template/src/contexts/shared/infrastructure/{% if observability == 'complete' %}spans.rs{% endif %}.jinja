@@ -1,0 +1,23 @@
+//! What repositories report about their work on {{ db_title }}.
+
+use tracing::{Instrument, field::Empty, info_span};
+
+/// Run a database operation in its own client span, inside the request's trace.
+pub async fn traced<T, E>(
+    name: &'static str,
+    operation: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let span = info_span!(
+        "database",
+        otel.name = name,
+        otel.kind = "client",
+        otel.status_code = Empty,
+        db.system.name = "{{ {'postgres': 'postgresql', 'mongo': 'mongodb', 'clickhouse': 'clickhouse', 'oracle': 'oracle.db', 'sqlserver': 'microsoft.sql_server'}[db_kind] }}",
+        db.operation.name = name,
+    );
+    let result = operation.instrument(span.clone()).await;
+    if result.is_err() {
+        span.record("otel.status_code", "ERROR");
+    }
+    result
+}

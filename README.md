@@ -4,10 +4,10 @@ Creates a new Rust service that works from the first commit: an API with a datab
 documentation and dashboards.
 
 - **API**: axum, Actix Web or Salvo, organised as a modular monolith (DDD)
-- **Database**: PostgreSQL or MongoDB, with migrations
+- **Database**: PostgreSQL, Aurora, MongoDB, ClickHouse, Oracle or SQL Server, one or several, with migrations
 - **Quality**: linting, tests on the real database, architecture rules and security checks, in GitHub or GitLab CI
 - **Observability**: traces, metrics and logs, to a local Grafana or Datadog
-- **Optional**: login (JWT) and permissions (roles)
+- **Optional**: login (JWT) and permissions (roles); AWS infrastructure; Kubernetes with Argo CD
 
 ## Create a project
 
@@ -38,6 +38,8 @@ The tests run on the real database, which the checks start in a container by the
 task create-app APP=my-app FRAMEWORK=actix DB=mongo
 task create-app APP=my-app GIT_REPO=github AUTH=true AUTHORIZATION=true
 task create-app APP=my-app DEST=~/code/my-app      # in a folder of your choice
+task create-app APP=my-app DB=postgres,clickhouse    # several databases
+task create-app APP=my-app INFRA=true GITOPS=true    # AWS and Kubernetes
 ```
 
 ### With Claude Code
@@ -69,11 +71,14 @@ Only `APP` is required.
 |---|---|---|---|
 | `APP` | required | e.g. `my-app` | The name: lowercase, with dashes |
 | `FRAMEWORK` | `axum` | `axum`, `actix`, `salvo` | The web framework |
-| `DB` | `postgres` | `postgres`, `mongo` | The database |
-| `DB_MIGRATION` | `sqlx` | `sqlx`, `atlas` | Hand-written SQL migrations, or generated from a schema file. Not used by MongoDB |
+| `DB` | `postgres` | `postgres`, `aurora`, `mongo`, `clickhouse`, `oracle`, `sqlserver` | The database. Several with commas: the first is the main one, the only one that is migrated |
+| `DB_MIGRATION` | `sqlx` | `sqlx`, `atlas` | Hand-written SQL migrations, or generated from a schema file (PostgreSQL and Aurora only). Not used by MongoDB |
 | `AUTH` | `false` | `false`, `true` | Users, registration and login |
 | `AUTHORIZATION` | `false` | `false`, `true` | What each role may do. Needs `AUTH=true` |
-| `GIT_REPO` | `gitlab` | `gitlab`, `github` | Which CI pipeline to create |
+| `INFRA` | `false` | `false`, `true` | AWS infrastructure for `dev` and `prod`, which also runs on your machine |
+| `INFRA_ENGINE` | `terragrunt` | `terragrunt`, `opentofu` | The tool that manages it. Terragrunt runs Terraform |
+| `GITOPS` | `false` | `false`, `true` | Kubernetes manifests, deployed by Argo CD |
+| `GIT_REPO` | `gitlab` | `gitlab`, `github` | Which CI/CD pipeline to create |
 | `OBSERVABILITY` | `complete` | `complete`, `simple` | Traces, metrics and logs; or only HTTP traces and metrics |
 | `OBSERVABILITY_ENGINE` | `grafana` | `grafana`, `datadog` | Where they go. Datadog is simulated locally until you set an API key |
 
@@ -91,7 +96,7 @@ Only `APP` is required.
 | `DEST` | `OUTPUT/APP` | a folder | Create the project exactly there, e.g. in an empty repository you just cloned |
 | `SETUP` | `true` | `true`, `false` | `false` only writes the files: no dependencies, no `.env`, no first commit |
 | `TEMPLATE` | the published template | `local` | What to create the project from. `local` is this clone, with your changes |
-| `AUTH_ENGINE`, `AUTHORIZATION_ENGINE` | `jwt`, `rbac` | the same | One choice each for now |
+| `AUTH_ENGINE`, `AUTHORIZATION_ENGINE`, `GITOPS_ENGINE` | `jwt`, `rbac`, `argo` | the same | One choice each for now |
 
 </details>
 
@@ -100,12 +105,27 @@ Only `APP` is required.
 | Concern | Choice |
 |---------|--------|
 | Web | [axum](https://github.com/tokio-rs/axum) (or [Actix Web](https://actix.rs), [Salvo](https://salvo.rs)) on Tokio; validation with `validator`, OpenAPI and Swagger UI with `utoipa` |
-| Database | PostgreSQL through [sqlx](https://github.com/launchbadge/sqlx) (or the official MongoDB driver) |
+| Database | PostgreSQL and Aurora through [sqlx](https://github.com/launchbadge/sqlx). The official drivers of MongoDB and ClickHouse; [tiberius](https://github.com/prisma/tiberius) for SQL Server; [oracle](https://github.com/kubo/rust-oracle) for Oracle, which needs Oracle's own client library: the project downloads it, under Oracle's licence |
 | Login | Argon2id ([argon2](https://docs.rs/argon2)) and [jsonwebtoken](https://docs.rs/jsonwebtoken) |
 | Observability | `tracing` + OpenTelemetry over OTLP: traces, metrics and logs |
 | Tests | [nextest](https://nexte.st) and `cargo-llvm-cov`, against the real database |
 | Gates | rustfmt, clippy (pedantic), cargo-machete, cargo-deny, architecture tests, trivy |
 | Image | distroless, non-root |
+
+## Deployment
+
+Every push to `main` of your project runs the checks, builds one image and publishes it. With `INFRA` or `GITOPS`
+it also deploys that image to `dev`, and to `prod` after somebody approves it.
+
+You can try it all on your machine, without an account anywhere:
+
+```bash
+task infra:up               # INFRA=true: the AWS stack, on a local AWS (floci)
+task gitops:up              # GITOPS=true: the API on a local Kubernetes
+task infra:cost ENV=prod    # what it would cost per month, roughly
+```
+
+The first real deployment needs some manual steps: each project explains them in `docs/deployment.md`.
 
 ## Update a project
 
@@ -124,7 +144,7 @@ latest release; until then, they get the latest commit of `main`.
 
 ## Screenshots
 
-From projects running locally.
+From projects running locally. There are more in [`docs/screenshots/dev/`](docs/screenshots/dev).
 
 **The API, with login** (`AUTH=true AUTHORIZATION=true`). A padlock marks what needs a token
 
@@ -133,6 +153,10 @@ From projects running locally.
 **Permissions**: a `member` may not delete, an `admin` may
 
 ![A member's delete is refused](docs/screenshots/authorization-member-403.png)
+
+**Argo CD** deploying the API (`GITOPS=true`)
+
+![The application in Argo CD](docs/screenshots/dev/argocd-tree.png)
 
 **The dashboard**
 
@@ -181,12 +205,12 @@ The files of a project are in `template/`, and the options in `copier.yml`. Chec
 
 ```bash
 task test                          # create one project per framework and run its checks
-task test DB=mongo AUTH=true       # with other options (needs its port free: 5432 or 27017)
+task test DB=mongo AUTH=true       # with other options (needs the ports of its databases free)
 task test:stack                    # run a project for real
 task test:update                   # update an existing project
 ```
 
-CI runs them on every push to `main` and every pull request.
+CI runs them on every push to `main` or `dev` and every pull request.
 
 ## License
 

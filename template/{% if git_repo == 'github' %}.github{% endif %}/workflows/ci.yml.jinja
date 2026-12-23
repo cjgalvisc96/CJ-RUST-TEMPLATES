@@ -1,10 +1,9 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call: # by cd.yml, on every push to main
 
 permissions:
   contents: read
@@ -34,6 +33,12 @@ jobs:
           - {gate: "atlas:check"}
 {%- endif %}
           - {gate: "docs:build"}
+{%- if infra %}
+          - {gate: "infra:check"}
+{%- endif %}
+{%- if gitops %}
+          - {gate: "gitops:check"}
+{%- endif %}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,32 +48,17 @@ jobs:
           tools: {% raw %}${{ matrix.tools }}{% endraw %}
       - if: matrix.gate == 'docs:build'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+{%- if infra or gitops %}
+      - if: startsWith(matrix.gate, 'infra') || startsWith(matrix.gate, 'gitops')
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+{%- endif %}
       - run: task {% raw %}${{ matrix.gate }}{% endraw %}
 
   tests:
     name: test:coverage
     runs-on: ubuntu-latest
-    services:
-{%- if db == 'postgres' %}
-      db:
-        image: docker.io/library/postgres:17-alpine
-        env:
-          POSTGRES_USER: {{ module_name }}
-          POSTGRES_PASSWORD: changeme
-          POSTGRES_DB: {{ db_name }}
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h localhost" --health-interval 2s --health-timeout 2s --health-retries 30
-{%- elif db == 'mongo' %}
-      db:
-        image: docker.io/library/mongo:8
-        env:
-          MONGO_INITDB_ROOT_USERNAME: {{ module_name }}
-          MONGO_INITDB_ROOT_PASSWORD: changeme
-        ports:
-          - 27017:27017
-{%- endif %}
+    env:
+      OWNER: local
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,4 +66,10 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           tools: cargo-nextest,cargo-llvm-cov
+{%- if 'oracle' in db_kinds %}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libaio1t64 # for Oracle's client library
+{%- endif %}
+      - run: cp .env.example .env
+      # The tests run against the {{ 'databases' if extra_dbs else 'database' }} of the local stack.
+      - run: docker compose --file {{ compose_file }} up --detach --wait {{ databases | map(attribute='service') | join(' ') }}
       - run: task test:coverage

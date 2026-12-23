@@ -51,7 +51,7 @@ async fn json_of(response: Response, status: StatusCode) -> Value {
 async fn health_and_root() {
     on_api(async |api| {
         let health = json_of(api.get("/health").await, StatusCode::OK).await;
-        assert_eq!(health, json!({"status": "ok", "checks": {"database": "ok"}}));
+        assert_eq!(health, json!({"status": "ok", "checks": { {%- for d in databases %}{{ ', ' if not loop.first else '' }}"{{ d.provider }}": "ok"{% endfor %}}}));
         let root = json_of(api.get("/").await, StatusCode::OK).await;
         assert_eq!(root["service"], settings().app_name);
     })

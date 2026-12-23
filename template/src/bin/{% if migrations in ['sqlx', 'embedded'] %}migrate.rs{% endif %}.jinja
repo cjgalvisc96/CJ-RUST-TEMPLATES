@@ -1,0 +1,43 @@
+//! Applies the pending migrations, then exits.
+//!
+//! Runs once before the API starts (`{{ app_name }}-migrate`), never inside the API process.
+{%- if migrations == 'embedded' %}
+//! `{{ app_name }}-migrate status` lists what is pending, and `revert` undoes the last one.
+{%- endif %}
+
+use {{ module_name }}::{
+    contexts::shared::infrastructure::{{ 'postgres::MIGRATOR' if migrations == 'sqlx' else 'migrations' }},
+    platform::{config::Settings, container::ApplicationContainer, telemetry::Telemetry},
+};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let settings = Settings::from_env()?;
+    let telemetry = Telemetry::install(&settings)?;
+    let container = ApplicationContainer::new(settings)?;
+{%- if migrations == 'sqlx' %}
+    MIGRATOR.run(container.shared.database.pool()).await?;
+    tracing::info!("migrations.done");
+{%- else %}
+    let database = &container.shared.database;
+    match std::env::args().nth(1).as_deref() {
+        None => {
+            let applied = migrations::apply(database).await?;
+            tracing::info!(?applied, "migrations.done");
+        }
+        Some("status") => {
+            let pending = migrations::pending(database).await?;
+            tracing::info!(?pending, "migrations.status");
+        }
+        Some("revert") => {
+            let reverted = migrations::revert(database).await?;
+            tracing::info!(?reverted, "migrations.reverted");
+        }
+        Some(_) => anyhow::bail!("usage: {{ app_name }}-migrate [status | revert]"),
+    }
+{%- endif %}
+    container.close().await;
+    telemetry.shutdown();
+    Ok(())
+}

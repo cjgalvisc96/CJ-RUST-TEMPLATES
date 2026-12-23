@@ -16,3 +16,10 @@ site/
 
 # Written while task check:image scans
 .image.tar
+
+# Oracle's client library (task oracle:client)
+/.oracle/
+
+# Terraform: the state is remote; .terraform.lock.hcl IS committed
+.terraform/
+.terragrunt-cache/

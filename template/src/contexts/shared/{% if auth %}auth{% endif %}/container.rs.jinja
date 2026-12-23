@@ -1,4 +1,4 @@
-{%- set repository = {'postgres': 'PostgresUserRepository', 'mongo': 'MongoUserRepository'}[db] -%}
+{%- set repository = db_struct ~ 'UserRepository' -%}
 //! Wires authentication.
 
 use std::sync::Arc;
@@ -32,8 +32,8 @@ pub struct AuthContainer {
 
 impl AuthContainer {
     #[must_use]
-    pub fn new({{ '_' if db == 'postgres' else 'shared' }}: &SharedContainer, tokens: JwtTokenService) -> Self {
-{%- if db == 'postgres' %}
+    pub fn new({{ '_' if db_pooled else 'shared' }}: &SharedContainer, tokens: JwtTokenService) -> Self {
+{%- if db_pooled %}
         let repository: Arc<dyn UserRepository> = Arc::new({{ repository }});
 {%- else %}
         let repository: Arc<dyn UserRepository> = Arc::new({{ repository }}::new(&shared.database));

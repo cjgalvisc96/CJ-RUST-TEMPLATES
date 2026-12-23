@@ -1,0 +1,101 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+//! User persistence on ClickHouse.
+
+use async_trait::async_trait;
+use clickhouse::{Client, Row};
+use serde::Deserialize;
+
+use crate::contexts::shared::{
+    auth::domain::{
+        entities::{User, UserId},
+        repositories::UserRepository,
+    },
+    domain::errors::DomainError,
+    infrastructure::{{ '{clickhouse::Database, spans::traced}' if complete else 'clickhouse::Database' }},
+};
+
+#[derive(Row, Deserialize)]
+struct UserRow {
+    id: String,
+    email: String,
+    password_hash: String,
+{%- if authorization %}
+    role: String,
+{%- endif %}
+}
+
+impl TryFrom<UserRow> for User {
+    type Error = DomainError;
+
+    fn try_from(row: UserRow) -> Result<Self, Self::Error> {
+        Ok(Self {
+            id: row.id.parse()?,
+            email: row.email,
+            password_hash: row.password_hash,
+{%- if authorization %}
+            role: row.role.parse()?,
+{%- endif %}
+        })
+    }
+}
+
+pub struct ClickHouseUserRepository {
+    client: Client,
+}
+
+impl ClickHouseUserRepository {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            client: database.client().clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl UserRepository for ClickHouseUserRepository {
+    /// ClickHouse has no unique constraints: two registrations of one address at the same moment
+    /// both succeed.
+    async fn add(&self, user: &User) -> Result<(), DomainError> {
+        if self.get_by_email(&user.email).await?.is_some() {
+            let taken = "This email address is already registered";
+            return Err(DomainError::Conflict(taken.to_owned()));
+        }
+        let insert = "INSERT INTO users (id, email, password_hash{{ ', role' if authorization else '' }}) VALUES (?, ?, ?{{ ', ?' if authorization else '' }})";
+        let statement = self
+            .client
+            .query(insert)
+            .bind(user.id.as_str())
+            .bind(&user.email)
+            .bind(&user.password_hash){{ '\n            .bind(user.role.as_str())' if authorization else '' }};
+        {{ run('INSERT users', 'statement.execute()') }}?;
+        Ok(())
+    }
+
+    async fn get(&self, id: &UserId) -> Result<Option<User>, DomainError> {
+        let select = "SELECT ?fields FROM users WHERE id = ? AND deleted_at IS NULL LIMIT 1";
+        let query = self.client.query(select).bind(id.as_str());
+        let row = {{ run('SELECT users', 'query.fetch_optional::<UserRow>()') }}?;
+        row.map(User::try_from).transpose()
+    }
+
+    async fn get_by_email(&self, email: &str) -> Result<Option<User>, DomainError> {
+        let select = "SELECT ?fields FROM users WHERE email = ? AND deleted_at IS NULL LIMIT 1";
+        let query = self.client.query(select).bind(email);
+        let row = {{ run('SELECT users', 'query.fetch_optional::<UserRow>()') }}?;
+        row.map(User::try_from).transpose()
+    }
+{%- if authorization %}
+
+    async fn set_role(&self, user: &User) -> Result<(), DomainError> {
+        let update = "UPDATE users SET role = ?, updated_at = now64(6) WHERE id = ?";
+        let statement = self.client.query(update);
+        let statement = statement.bind(user.role.as_str()).bind(user.id.as_str());
+        {{ run('UPDATE users', 'statement.execute()') }}?;
+        Ok(())
+    }
+{%- endif %}
+}

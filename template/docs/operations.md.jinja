@@ -4,16 +4,16 @@
 
 `task {{ container }}:up` builds the image and starts everything with {{ 'Podman' if container == 'podman' else 'Docker' }} Compose:
 
-{% if migrations == 'sqlx' -%}
-1. **{{ db_title }}**
+{% if migrations in ['sqlx', 'embedded'] -%}
+1. **{{ db_titles }}**
 2. **{{ app_name }}-migrate** applies the SQL files of `migrations/`
 3. **API** with hot reload on http://localhost:8000
 {%- elif migrations == 'atlas' -%}
-1. **{{ db_title }}**
+1. **{{ db_titles }}**
 2. **Atlas** applies the versioned SQL in `migrations/versions/`
 3. **API** with hot reload on http://localhost:8000
 {%- else -%}
-1. **{{ db_title }}**
+1. **{{ db_titles }}**
 2. **API** with hot reload on http://localhost:8000
 {%- endif %}
 
@@ -49,6 +49,35 @@ Never edit a migration that was applied: its checksum is recorded, and the next 
 
 This project was generated with `DB_MIGRATION=sqlx`; `atlas` generates the versioned SQL from a
 declarative schema instead.
+{%- elif migrations == 'embedded' -%}
+The schema lives in plain SQL files under `migrations/`: one `up` and one `down` file per change. They are
+embedded in the `{{ app_name }}-migrate` binary, which ships in the same image as the API. Run it once per
+deployment, before the new version starts: it applies what is pending and exits. The runner is part of this
+project (`contexts/shared/infrastructure/migrations.rs`), and notes what it applied in `schema_migrations`.
+
+| Task | What it does |
+|------|--------------|
+| `task migrations:new NAME=add_something` | Create an empty up/down pair to write |
+| `task migrations:apply` | Apply pending migrations to the running database |
+| `task migrations:status` | Show pending migrations |
+| `task migrations:revert` | Undo the last applied migration |
+
+A statement ends with a `;` at the end of a line. In a file with lines that hold only a `/`, those separate the
+statements instead, for triggers and procedures. Keep one change per migration: when a statement fails, the
+ones before it stay, and have to be undone by hand before trying again. Never edit a migration that was applied.
+{%- if db == 'clickhouse' %}
+
+ClickHouse has no transactions and no unique constraints: each statement is permanent as soon as it runs. The
+tables number their blocks (`SETTINGS`), which `UPDATE` needs.
+{%- elif db == 'oracle' %}
+
+Oracle stores an empty string as `NULL`, so declare text that may be empty as nullable, as
+`dummies.description` is.
+{%- elif db == 'sqlserver' %}
+
+Text columns are `NVARCHAR`: SQL Server's `VARCHAR` loses characters outside its code page. The local container
+is the free Developer edition, which production may not use.
+{%- endif %}
 {%- elif migrations == 'atlas' -%}
 The schema lives in versioned SQL files under `migrations/versions/`, applied by
 [Atlas](https://atlasgo.io/) (Community edition, Apache 2.0). `migrations/schema.sql` declares the
@@ -74,6 +103,24 @@ MongoDB needs no migrations: collections appear on first write. Create indexes w
 context that owns the collection is wired.
 {%- endif %}
 
+{%- if extra_dbs %}
+
+### The other databases
+
+`{{ databases | rejectattr('main') | map(attribute='engine') | join('`, `') }}` {{ 'is' if extra_dbs | length == 1 else 'are' }} connected and checked by `/health`, with {{ 'its' if extra_dbs | length == 1 else 'their' }} own unit of work, and empty: only
+{{ db_title }} is migrated. In a context's `container.rs`, give a repository `shared.{{ extra_dbs[0] }}`, and run its
+use cases in `shared.{{ extra_dbs[0] }}_unit_of_work`. No transaction covers two databases.
+{%- endif %}
+{%- if 'oracle' in db_kinds %}
+
+### Oracle's client library
+
+The Oracle driver runs on Oracle's own library, Instant Client. The images include it, and on Linux the tasks that
+need it download it into `.oracle/` (`task oracle:client`; it needs `unzip` and `libaio`). On macOS, install
+Instant Client from Oracle and set `DYLD_LIBRARY_PATH`. It has Oracle's licence, not an open-source one:
+read `BASIC_LITE_LICENSE`, next to it, before you distribute an image.
+{%- endif %}
+
 ## Configuration
 
 Everything is configured through environment variables (`.env` locally — see
@@ -84,13 +131,16 @@ Everything is configured through environment variables (`.env` locally — see
 | `OWNER` | The environment: `local`, `dev` or `prod` — attached to traces and metrics. Outside `local` the app refuses to start on the development secrets |
 | `API_PORT` | Port the API listens on (default `8000`) |
 | `LOG_LEVEL` | Level of the JSON logs, or `tracing` directives: `info,{{ module_name }}=debug` |
-| `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` | {{ db_title }} connection |
+{%- for d in databases %}
+| `{{ d.env }}_HOST`, `{{ d.env }}_PORT`, `{{ d.env }}_NAME`, `{{ d.env }}_USER`, `{{ d.env }}_PASSWORD` | {{ d.title }} connection |
+| `{{ d.env }}_TLS` | {{ 'Verify the certificate of the server' if d.kind == 'sqlserver' else 'Encrypt the connection and verify the server' }} (default `false`; managed databases need `true`) |
+{%- endfor %}
 {%- if auth %}
 | `JWT_SECRET` | Signs the tokens: 32 characters or more, e.g. `openssl rand -hex 32` |
 | `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | How long an access and a refresh token last |
 {%- endif %}
-{%- if db == 'postgres' %}
-| `DB_POOL_MAX_CONNECTIONS` | Connections each instance of the API may open (default `20`) |
+{%- if db_kinds | reject('in', ['mongo', 'clickhouse']) | list %}
+| `DB_POOL_MAX_CONNECTIONS` | Connections each instance of the API may open{{ ' to each database' if extra_dbs else '' }} (default `20`) |
 {%- endif %}
 | `CORS_ALLOW_ORIGINS` | Comma-separated allowed origins |
 | `OBSERVABILITY_ENABLE` | Export {{ 'traces, metrics and logs' if observability == 'complete' else 'traces and metrics' }} (default `true`; `false` turns it off) |
@@ -105,8 +155,8 @@ collector forwards it to **Datadog**:
 | Signal | In Datadog |
 |---|---|
 {%- if observability == 'complete' %}
-| Traces | APM: one trace per request, with a span for every database {{ 'statement' if db == 'postgres' else 'operation' }} |
-| Metrics | Metrics: `http.server.request.duration`{{ ', connection-pool usage' if db == 'postgres' else '' }}; the API's `/metrics` endpoint is scraped too |
+| Traces | APM: one trace per request, with a span for every database {{ 'statement' if db != 'mongo' else 'operation' }} |
+| Metrics | Metrics: `http.server.request.duration`{{ ', connection-pool usage' if db_pooled else '' }}; the API's `/metrics` endpoint is scraped too |
 | Logs | Logs: what the app logs at `INFO` and above, linked to its trace |
 {%- else %}
 | Traces | APM: one trace per request |
@@ -168,8 +218,8 @@ Logs are always structured JSON on stdout. Telemetry is **on by default**
 
 | Signal | What you get |
 |---|---|
-| Traces | One trace per request, with a child span for every database {{ 'statement' if db == 'postgres' else 'operation' }} |
-| Metrics | Request rate, status codes and latency per route; database operation rate and duration{{ '; connection-pool usage' if db == 'postgres' else '' }} |
+| Traces | One trace per request, with a child span for every database {{ 'statement' if db != 'mongo' else 'operation' }} |
+| Metrics | Request rate, status codes and latency per route; database operation rate and duration{{ '; connection-pool usage' if db_pooled else '' }} |
 | Logs | What the app logs at `INFO` and above, tagged with the trace it was written in |
 
 The API also serves `GET /metrics` in the Prometheus text format, for platforms that scrape
@@ -207,7 +257,7 @@ Open Grafana on http://localhost:3000 (no login needed to browse; `GRAFANA_USER`
 | Request latency | p50 / p95 / p99 per route |
 | Error rate | 5xx ratio and rate, requests by status code, error logs |
 | Database operations | Rate, p95 duration and failures per operation |
-{%- if db == 'postgres' %}
+{%- if db_pooled %}
 | Database connection pool | Used and idle connections against the pool limit |
 {%- endif %}
 

@@ -1,0 +1,227 @@
+{%- set main = db_kind == 'sqlserver' -%}
+//! SQL Server persistence (tiberius): the connection pool and the Unit of Work.
+
+use std::{
+    ops::{Deref, DerefMut},
+    sync::Arc,
+    time::Duration,
+};
+
+use bb8::{ErrorSink, ManageConnection, Pool, PooledConnection};
+use bb8_tiberius::{ConnectionManager, rt::Client};
+use tiberius::Config;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+
+{% if main and observability == 'complete' -%}
+use crate::contexts::shared::{domain::errors::DomainError, infrastructure::pool::PoolUsage};
+{%- else -%}
+use crate::contexts::shared::domain::errors::DomainError;
+{%- endif %}
+
+/// Fail fast when the database is down or the pool is exhausted, instead of piling up requests.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
+
+impl From<tiberius::error::Error> for DomainError {
+    fn from(error: tiberius::error::Error) -> Self {
+        Self::unexpected(error)
+    }
+}
+
+/// A connection that knows whether it is inside a transaction.
+pub struct Connection {
+    client: Client,
+    in_transaction: bool,
+}
+
+impl Connection {
+    async fn begin(&mut self) -> Result<(), DomainError> {
+        self.in_transaction = true;
+        self.batch("BEGIN TRANSACTION").await
+    }
+
+    async fn end(&mut self, statement: &'static str) -> Result<(), DomainError> {
+        self.batch(statement).await?;
+        self.in_transaction = false;
+        Ok(())
+    }
+
+    /// Run a statement without parameters. Its errors only show once the answer is read.
+    async fn batch(&mut self, statement: &str) -> Result<(), DomainError> {
+        let answer = self.client.simple_query(statement).await?;
+        answer.into_results().await?;
+        Ok(())
+    }
+}
+
+impl Deref for Connection {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
+impl DerefMut for Connection {
+    fn deref_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
+}
+
+/// Opens connections, and closes the ones that come back in the middle of a transaction.
+pub struct Manager(ConnectionManager);
+
+impl ManageConnection for Manager {
+    type Connection = Connection;
+    type Error = bb8_tiberius::Error;
+
+    async fn connect(&self) -> Result<Connection, Self::Error> {
+        Ok(Connection {
+            client: Box::pin(self.0.connect()).await?,
+            in_transaction: false,
+        })
+    }
+
+    async fn is_valid(&self, connection: &mut Connection) -> Result<(), Self::Error> {
+        self.0.is_valid(&mut connection.client).await
+    }
+
+    fn has_broken(&self, connection: &mut Connection) -> bool {
+        connection.in_transaction
+    }
+}
+
+/// Without this, a wrong password would look like a timeout.
+#[derive(Debug, Clone, Copy)]
+struct LogErrors;
+
+impl ErrorSink<bb8_tiberius::Error> for LogErrors {
+    fn sink(&self, error: bb8_tiberius::Error) {
+        tracing::warn!(%error, "database.connection_failed");
+    }
+
+    fn boxed_clone(&self) -> Box<dyn ErrorSink<bb8_tiberius::Error>> {
+        Box::new(*self)
+    }
+}
+
+#[derive(Clone)]
+pub struct Database {
+    pool: Pool<Manager>,
+{%- if main and observability == 'complete' %}
+    max_connections: u32,
+{%- endif %}
+}
+
+impl Database {
+    /// Connections open on demand, so this succeeds even while the database is down.
+    #[must_use]
+    pub fn new(config: Config, max_connections: u32) -> Self {
+        let pool = Pool::builder()
+            .max_size(max_connections)
+            .connection_timeout(ACQUIRE_TIMEOUT)
+            .error_sink(Box::new(LogErrors))
+            .build_unchecked(Manager(ConnectionManager::new(config)));
+        Self {
+            pool,
+{%- if main and observability == 'complete' %}
+            max_connections,
+{%- endif %}
+        }
+    }
+
+    async fn acquire(&self) -> Result<PooledConnection<'static, Manager>, DomainError> {
+        let connection = self.pool.get_owned().await;
+        connection.map_err(DomainError::unexpected)
+    }
+
+    pub async fn ping(&self) -> Result<(), DomainError> {
+        self.acquire().await?.batch("SELECT 1").await
+    }
+{%- if main %}
+
+    /// Run one statement of a migration.
+    pub async fn execute(&self, statement: &str) -> Result<(), DomainError> {
+        self.acquire().await?.batch(statement).await
+    }
+
+    /// The text in the first column of every row.
+    pub async fn texts(&self, query: &str) -> Result<Vec<String>, DomainError> {
+        let mut connection = self.acquire().await?;
+        let rows = connection.simple_query(query).await?;
+        let rows = rows.into_first_result().await?;
+        let texts = rows.iter().map(|row| Ok(row.try_get::<&str, _>(0)?));
+        let texts: Result<Vec<_>, DomainError> = texts.collect();
+        Ok(texts?.into_iter().flatten().map(str::to_owned).collect())
+    }
+{%- if observability == 'complete' %}
+
+    #[must_use]
+    pub fn usage(&self) -> PoolUsage {
+        let state = self.pool.state();
+        PoolUsage {
+            max: self.max_connections,
+            open: state.connections,
+            idle: state.idle_connections,
+        }
+    }
+{%- endif %}
+{%- endif %}
+
+    #[allow(clippy::unused_async, reason = "same interface whatever the database")]
+    pub async fn close(&self) {}
+}
+
+type SharedConnection = Arc<Mutex<PooledConnection<'static, Manager>>>;
+
+tokio::task_local! {
+    static TRANSACTION: SharedConnection;
+}
+
+/// The connection of the Unit of Work in progress — what repositories run their statements on.
+pub async fn current_transaction()
+-> Result<OwnedMutexGuard<PooledConnection<'static, Manager>>, DomainError> {
+    let transaction = TRANSACTION
+        .try_with(Arc::clone)
+        .map_err(|_| DomainError::unexpected("no transaction: run this in UnitOfWork::run"))?;
+    Ok(transaction.lock_owned().await)
+}
+
+/// One transaction per operation: commits on success, rolls back on error.
+///
+/// An operation dropped half-way (a client that hung up, a panic) leaves its transaction open:
+/// the pool then closes that connection, and the server rolls it back.
+#[derive(Clone)]
+pub struct UnitOfWork {
+    database: Database,
+}
+
+impl UnitOfWork {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            database: database.clone(),
+        }
+    }
+
+    pub async fn run<T>(
+        &self,
+        operation: impl Future<Output = Result<T, DomainError>>,
+    ) -> Result<T, DomainError> {
+        let mut connection = self.database.acquire().await?;
+        connection.begin().await?;
+        let connection = Arc::new(Mutex::new(connection));
+        let result = TRANSACTION.scope(Arc::clone(&connection), operation).await;
+        let mut connection = connection.lock().await;
+        match result {
+            Ok(output) => {
+                connection.end("COMMIT").await?;
+                Ok(output)
+            }
+            Err(error) => {
+                // If this fails too, the pool closes the connection: the first error says more.
+                drop(connection.end("ROLLBACK").await);
+                Err(error)
+            }
+        }
+    }
+}

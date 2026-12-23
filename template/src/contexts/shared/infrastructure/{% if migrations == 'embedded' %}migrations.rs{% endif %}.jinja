@@ -1,0 +1,116 @@
+//! Versioned migrations: applies the SQL files of `migrations/`, which are embedded in the binary.
+//!
+//! {{ db_title }} {{ 'can undo a failed statement, but not the ones before it' if db == 'sqlserver' else 'makes every change of the schema permanent at once' }}: keep one change per migration, so that a
+//! migration that fails leaves nothing half done.
+
+use include_dir::{Dir, include_dir};
+
+use super::{{ db_kind }}::Database;
+use crate::contexts::shared::domain::errors::DomainError;
+
+static FILES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/migrations");
+
+/// Which migrations the database already has.
+const TABLE: &str = "\
+{%- if db == 'clickhouse' %}
+    CREATE TABLE IF NOT EXISTS schema_migrations \
+    (version String, applied_at DateTime64(6, 'UTC') DEFAULT now64(6)) \
+    ENGINE = MergeTree ORDER BY version{% elif db == 'oracle' %}
+    BEGIN EXECUTE IMMEDIATE 'CREATE TABLE schema_migrations \
+    (version VARCHAR2(200) PRIMARY KEY, \
+    applied_at TIMESTAMP(6) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL)'; \
+    EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;{% elif db == 'sqlserver' %}
+    IF OBJECT_ID('schema_migrations') IS NULL CREATE TABLE schema_migrations \
+    (version NVARCHAR(200) PRIMARY KEY, \
+    applied_at DATETIMEOFFSET(6) NOT NULL DEFAULT SYSDATETIMEOFFSET()){% endif %}";
+
+/// The version is the name of the file, e.g. `20260101000000_baseline`.
+#[derive(Debug, Clone, Copy)]
+struct Migration {
+    version: &'static str,
+    up: &'static str,
+    down: &'static str,
+}
+
+/// Every migration, oldest first.
+fn all() -> Result<Vec<Migration>, DomainError> {
+    let text = |name: String| {
+        let file = FILES.get_file(&name).and_then(|file| file.contents_utf8());
+        file.ok_or_else(|| DomainError::unexpected(format!("migrations/{name} is missing")))
+    };
+    let names = FILES.files().filter_map(|file| file.path().to_str());
+    let versions = names.filter_map(|name| name.strip_suffix(".up.sql"));
+    let migrations = versions.map(|version| {
+        Ok(Migration {
+            version,
+            up: text(format!("{version}.up.sql"))?,
+            down: text(format!("{version}.down.sql"))?,
+        })
+    });
+    let mut migrations: Vec<_> = migrations.collect::<Result<_, DomainError>>()?;
+    migrations.sort_unstable_by_key(|migration| migration.version);
+    Ok(migrations)
+}
+
+/// The statements of a file. Each ends with a `;` at the end of a line; in a file with lines that
+/// hold only a `/`, those lines separate them instead (for triggers and procedures).
+#[must_use]
+pub fn statements(sql: &str) -> Vec<String> {
+    let code = |line: &&str| !line.trim_start().starts_with("--");
+    let sql = sql.lines().filter(code).collect::<Vec<_>>().join("\n") + "\n";
+    let blocks = sql.contains("\n/\n");
+    let parts = sql.split(if blocks { "\n/\n" } else { ";\n" });
+    let parts = parts.map(|part| part.trim().to_owned());
+    parts.filter(|part| !part.is_empty()).collect()
+}
+
+async fn applied(database: &Database) -> Result<Vec<String>, DomainError> {
+    database.execute(TABLE).await?;
+    let applied = "SELECT version FROM schema_migrations ORDER BY version";
+    database.texts(applied).await
+}
+
+/// The versions that the database does not have yet, oldest first.
+pub async fn pending(database: &Database) -> Result<Vec<&'static str>, DomainError> {
+    let applied = applied(database).await?;
+    let versions: Vec<_> = all()?.iter().map(|migration| migration.version).collect();
+    // An older program must not run against a schema it does not know.
+    if let Some(unknown) = applied.iter().find(|name| !versions.contains(&name.as_str())) {
+        let message = format!("the database has the migration {unknown}, which this version lacks");
+        return Err(DomainError::unexpected(message));
+    }
+    let missing = |version: &&str| !applied.iter().any(|name| name == version);
+    Ok(versions.into_iter().filter(missing).collect())
+}
+
+/// Apply the pending migrations. Says which.
+pub async fn apply(database: &Database) -> Result<Vec<&'static str>, DomainError> {
+    let pending = pending(database).await?;
+    for migration in all()?.iter().filter(|each| pending.contains(&each.version)) {
+        for statement in statements(migration.up) {
+            database.execute(&statement).await?;
+        }
+        let version = migration.version;
+        let record = format!("INSERT INTO schema_migrations (version) VALUES ('{version}')");
+        database.execute(&record).await?;
+    }
+    Ok(pending)
+}
+
+/// Undo the last migration. Says which, or nothing when there is none left.
+pub async fn revert(database: &Database) -> Result<Option<&'static str>, DomainError> {
+    let applied = applied(database).await?;
+    let migrations = all()?;
+    let last = applied.last();
+    let last = last.and_then(|last| migrations.iter().find(|each| each.version == last));
+    let Some(migration) = last else {
+        return Ok(None);
+    };
+    for statement in statements(migration.down) {
+        database.execute(&statement).await?;
+    }
+    let version = migration.version;
+    let forget = format!("DELETE FROM schema_migrations WHERE version = '{version}'");
+    database.execute(&forget).await?;
+    Ok(Some(version))
+}

@@ -2,14 +2,14 @@
 
 {{ description }}
 
-A **modular monolith** on **{{ framework_title }}** and **{{ db_title }}**: bounded contexts, each
+A **modular monolith** on **{{ framework_title }}** and **{{ db_titles }}**: bounded contexts, each
 layered as domain → application → infrastructure.
 
 ## Quick start
 
 ```bash
 task env:create          # cargo tools and dependencies, .env from .env.example
-task {{ container }}:up           # {{ db_title }} and the API on http://localhost:8000
+task {{ container }}:up           # {{ db_titles }}{{ "," if extra_dbs else "" }} and the API on http://localhost:8000
 task {{ container }}:smoke        # /health + a dummies round-trip against the running stack
 
 task check:all           # rustfmt, clippy, cargo-machete, cargo-deny, tests + coverage, architecture
@@ -72,6 +72,12 @@ src/
 │       └── container.rs       # binds each port to its adapter
 └── presentation/api/      # {{ framework_title }}: the only place the web framework is used
 tests/                     # unit (fakes) · integration ({{ db_title }} + real HTTP) · architecture
+{%- if infra %}
+infra/                     # AWS as code: {{ 'Terragrunt' if infra_engine == 'terragrunt' else 'OpenTofu' }}, one folder per environment
+{%- endif %}
+{%- if gitops %}
+gitops/                    # Kubernetes manifests, applied by Argo CD
+{%- endif %}
 docs/                      # the documentation site (task docs:serve)
 observability/             # {{ 'OpenTelemetry Collector forwarding to Datadog' if observability_engine == 'datadog' else 'local OpenTelemetry Collector, Tempo, ' ~ ('Loki, ' if observability == 'complete' else '') ~ 'Prometheus, Grafana' }}
 ```
@@ -79,8 +85,8 @@ observability/             # {{ 'OpenTelemetry Collector forwarding to Datadog' 
 ## Documentation
 
 `task docs:serve` serves the full documentation on <http://127.0.0.1:8001>:
-architecture and its rules, development workflow, and operations (containers, database,
-configuration, observability).
+architecture and its rules, development workflow, operations (containers, database,
+configuration, observability) and deployment.
 
 Observability is on by default: `task {{ container }}:up` also starts the stack that receives {{ 'traces, metrics and logs' if observability == 'complete' else 'traces and metrics' }}
 {%- if observability_engine == 'datadog' %} — a local simulated Datadog until you set `DD_API_KEY` and `DD_SIMULATE=false`

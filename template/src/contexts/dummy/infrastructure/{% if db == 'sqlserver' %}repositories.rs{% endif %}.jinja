@@ -1,0 +1,101 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+//! Dummy persistence on SQL Server.
+
+use async_trait::async_trait;
+use tiberius::Row;
+
+use crate::contexts::{
+    dummy::domain::{
+        entities::{Dummy, DummyId},
+        errors::dummy_not_found,
+        repositories::DummyRepository,
+    },
+    shared::{
+        domain::errors::DomainError,
+        infrastructure::{{ '{spans::traced, sqlserver::current_transaction}' if complete else 'sqlserver::current_transaction' }},
+    },
+};
+
+fn dummy(row: &Row) -> Result<Dummy, DomainError> {
+    let text = |column| Ok::<_, DomainError>(row.try_get::<&str, _>(column)?.unwrap_or_default());
+    Dummy::restore(text("id")?.parse()?, text("name")?, text("description")?)
+}
+
+pub struct SqlServerDummyRepository;
+
+#[async_trait]
+impl DummyRepository for SqlServerDummyRepository {
+    async fn add(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let id = dummy.id().as_str();
+        let insert = "INSERT INTO dummies (id, name, description) VALUES (@P1, @P2, @P3)";
+        let values: [&dyn tiberius::ToSql; 3] = [&id, &dummy.name(), &dummy.description()];
+        {{ run('INSERT dummies', 'transaction.execute(insert, &values)') }}?;
+        Ok(())
+    }
+
+    async fn get(&self, id: &DummyId) -> Result<Option<Dummy>, DomainError> {
+        let mut transaction = current_transaction().await?;
+        let id = id.as_str();
+        let query = async {
+            let select = "SELECT id, name, description FROM dummies \
+                          WHERE id = @P1 AND deleted_at IS NULL";
+            transaction.query(select, &[&id]).await?.into_row().await
+        };
+        let row = {{ run('SELECT dummies', 'query') }}?;
+        row.as_ref().map(dummy).transpose()
+    }
+
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Dummy>, DomainError> {
+        if limit == 0 {
+            return Ok(Vec::new()); // which SQL Server refuses
+        }
+        let mut transaction = current_transaction().await?;
+        let (limit, offset) = (i64::from(limit), i64::from(offset));
+        let query = async {
+            let select = "SELECT id, name, description FROM dummies WHERE deleted_at IS NULL \
+                          ORDER BY created_at, id OFFSET @P1 ROWS FETCH NEXT @P2 ROWS ONLY";
+            let rows = transaction.query(select, &[&offset, &limit]).await?;
+            rows.into_first_result().await
+        };
+        let rows = {{ run('SELECT dummies', 'query') }}?;
+        rows.iter().map(dummy).collect()
+    }
+
+    async fn count(&self) -> Result<u64, DomainError> {
+        let mut transaction = current_transaction().await?;
+        let query = async {
+            let count = "SELECT COUNT_BIG(*) FROM dummies WHERE deleted_at IS NULL";
+            transaction.query(count, &[]).await?.into_row().await
+        };
+        let row = {{ run('COUNT dummies', 'query') }}?;
+        let count = row.and_then(|row| row.get::<i64, _>(0));
+        Ok(count.unwrap_or_default().unsigned_abs())
+    }
+
+    async fn update(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let id = dummy.id().as_str();
+        let update = "UPDATE dummies \
+                      SET name = @P2, description = @P3, updated_at = SYSDATETIMEOFFSET() \
+                      WHERE id = @P1 AND deleted_at IS NULL";
+        let values: [&dyn tiberius::ToSql; 3] = [&id, &dummy.name(), &dummy.description()];
+        let result = {{ run('UPDATE dummies', 'transaction.execute(update, &values)') }}?;
+        if result.total() == 0 {
+            return Err(dummy_not_found(id));
+        }
+        Ok(())
+    }
+
+    async fn delete(&self, id: &DummyId) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let id = id.as_str();
+        let delete = "UPDATE dummies SET deleted_at = SYSDATETIMEOFFSET() \
+                      WHERE id = @P1 AND deleted_at IS NULL";
+        {{ run('DELETE dummies', 'transaction.execute(delete, &[&id])') }}?;
+        Ok(())
+    }
+}

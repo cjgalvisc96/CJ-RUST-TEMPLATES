@@ -1,0 +1,101 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+//! Dummy persistence on Oracle.
+
+use async_trait::async_trait;
+
+use crate::contexts::{
+    dummy::domain::{
+        entities::{Dummy, DummyId},
+        errors::dummy_not_found,
+        repositories::DummyRepository,
+    },
+    shared::{
+        domain::errors::DomainError,
+        infrastructure::{{ '{oracle::current_transaction, spans::traced}' if complete else 'oracle::current_transaction' }},
+    },
+};
+
+/// The id, the name and the description, which is `NULL` when it is empty: to Oracle they are the
+/// same.
+type DummyRow = (String, String, Option<String>);
+
+fn dummy((id, name, description): DummyRow) -> Result<Dummy, DomainError> {
+    Dummy::restore(id.parse()?, &name, &description.unwrap_or_default())
+}
+
+pub struct OracleDummyRepository;
+
+#[async_trait]
+impl DummyRepository for OracleDummyRepository {
+    async fn add(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let id = dummy.id().to_string();
+        let (name, description) = (dummy.name().to_owned(), dummy.description().to_owned());
+        let insert = current_transaction()?.run(move |connection| {
+            let insert = "INSERT INTO dummies (id, name, description) VALUES (:1, :2, :3)";
+            connection.execute(insert, &[&id, &name, &description])?;
+            Ok(())
+        });
+        Ok({{ run('INSERT dummies', 'insert') }}?)
+    }
+
+    async fn get(&self, id: &DummyId) -> Result<Option<Dummy>, DomainError> {
+        let id = id.to_string();
+        let query = current_transaction()?.run(move |connection| {
+            let select = "SELECT id, name, description FROM dummies \
+                          WHERE id = :1 AND deleted_at IS NULL";
+            let mut rows = connection.query_as::<DummyRow>(select, &[&id])?;
+            rows.next().transpose()
+        });
+        let row = {{ run('SELECT dummies', 'query') }}?;
+        row.map(dummy).transpose()
+    }
+
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Dummy>, DomainError> {
+        let query = current_transaction()?.run(move |connection| {
+            let select = "SELECT id, name, description FROM dummies WHERE deleted_at IS NULL \
+                          ORDER BY created_at, id OFFSET :1 ROWS FETCH NEXT :2 ROWS ONLY";
+            let rows = connection.query_as::<DummyRow>(select, &[&offset, &limit])?;
+            rows.collect::<Result<Vec<_>, _>>()
+        });
+        let rows = {{ run('SELECT dummies', 'query') }}?;
+        rows.into_iter().map(dummy).collect()
+    }
+
+    async fn count(&self) -> Result<u64, DomainError> {
+        let query = current_transaction()?.run(|connection| {
+            let count = "SELECT count(*) FROM dummies WHERE deleted_at IS NULL";
+            connection.query_row_as::<u64>(count, &[])
+        });
+        Ok({{ run('COUNT dummies', 'query') }}?)
+    }
+
+    async fn update(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let id = dummy.id().to_string();
+        let (name, description) = (dummy.name().to_owned(), dummy.description().to_owned());
+        let update = current_transaction()?.run(move |connection| {
+            let update = "UPDATE dummies \
+                          SET name = :1, description = :2, updated_at = SYSTIMESTAMP \
+                          WHERE id = :3 AND deleted_at IS NULL";
+            let done = connection.execute(update, &[&name, &description, &id])?;
+            done.row_count()
+        });
+        if {{ run('UPDATE dummies', 'update') }}? == 0 {
+            return Err(dummy_not_found(dummy.id().as_str()));
+        }
+        Ok(())
+    }
+
+    async fn delete(&self, id: &DummyId) -> Result<(), DomainError> {
+        let id = id.to_string();
+        let delete = current_transaction()?.run(move |connection| {
+            let delete = "UPDATE dummies SET deleted_at = SYSTIMESTAMP \
+                          WHERE id = :1 AND deleted_at IS NULL";
+            connection.execute(delete, &[&id])?;
+            Ok(())
+        });
+        Ok({{ run('DELETE dummies', 'delete') }}?)
+    }
+}

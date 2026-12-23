@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
     branches: [main]
 
@@ -39,7 +39,11 @@ jobs:
           - {framework: axum, db: postgres, observability: complete, engine: datadog, migration: atlas, owner: prod}
           - {framework: axum, db: mongo, observability: complete, engine: grafana, migration: sqlx, owner: local}
           - {framework: axum, db: postgres, observability: complete, engine: grafana, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
-          - {framework: actix, db: postgres, observability: complete, engine: grafana, migration: atlas, owner: local, options: "AUTH=true"}
+          - {framework: actix, db: aurora, observability: simple, engine: datadog, migration: atlas, owner: local, options: "AUTH=true"}
+          - {framework: axum, db: clickhouse, observability: complete, engine: grafana, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: actix, db: oracle, observability: complete, engine: datadog, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: salvo, db: sqlserver, observability: complete, engine: grafana, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: axum, db: "postgres,clickhouse,oracle", observability: complete, engine: grafana, migration: sqlx, owner: local, options: "INFRA=true GITOPS=true GIT_REPO=github AUTH=true AUTHORIZATION=true"}
           - {framework: actix, db: mongo, observability: simple, engine: datadog, migration: sqlx, owner: prod, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: salvo, db: postgres, observability: complete, engine: grafana, migration: sqlx, owner: local, options: "AUTH=true AUTHORIZATION=true"}
     steps:
@@ -80,6 +84,9 @@ jobs:
           - {framework: axum, db: postgres, migration: atlas, engine: datadog, container: docker, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: actix, db: mongo, migration: sqlx, engine: grafana, container: docker, options: "AUTH=true AUTHORIZATION=true"}
           - {framework: salvo, db: postgres, migration: sqlx, engine: grafana, container: podman}
+          - {framework: axum, db: "clickhouse,postgres", migration: sqlx, engine: grafana, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: actix, db: oracle, migration: sqlx, engine: grafana, container: docker, options: "AUTH=true AUTHORIZATION=true"}
+          - {framework: salvo, db: sqlserver, migration: sqlx, engine: grafana, container: docker, options: "AUTH=true AUTHORIZATION=true"}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,6 +100,37 @@ jobs:
           env -u CI task test:stack FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }}
           DB_MIGRATION=${{ matrix.migration }} OBSERVABILITY_ENGINE=${{ matrix.engine }}
           CONTAINER=${{ matrix.container }} ${{ matrix.options }}
+
+  deployment:
+    name: Deployment (${{ matrix.options }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # `up` deploys to a local AWS (floci) or Kubernetes, and `check` needs neither
+          - {options: "INFRA=true GIT_REPO=github AUTH=true AUTHORIZATION=true", check: "infra:check infra:cost", up: "infra:up"}
+          - {options: "INFRA=true INFRA_ENGINE=opentofu DB=aurora DB_MIGRATION=atlas", check: "infra:check infra:cost", up: "infra:up"}
+          - {options: "GITOPS=true GIT_REPO=github", check: "gitops:check", up: "gitops:up"}
+          - {options: "INFRA=true GITOPS=true GIT_REPO=github AUTH=true AUTHORIZATION=true", check: "infra:check infra:cost gitops:check", up: "gitops:up"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      # Two images, the caches of two builds and a database do not fit next to these.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: task create-app APP=demo OUTPUT="$RUNNER_TEMP" TEMPLATE=local ${{ matrix.options }}
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          working_directory: ${{ runner.temp }}/demo
+      - run: |
+          if [ -d .github ]; then
+            docker run --rm -v "$PWD:/src:ro" -w /src docker.io/rhysd/actionlint:1.7.12
+          fi
+          task ${{ matrix.check }} ENV=prod
+        working-directory: ${{ runner.temp }}/demo
+      - run: task ${{ matrix.up }}
+        working-directory: ${{ runner.temp }}/demo
 
   update:
     name: Update a generated project

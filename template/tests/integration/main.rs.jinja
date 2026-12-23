@@ -5,8 +5,14 @@ mod api;
 mod auth;
 {%- endif %}
 mod contracts;
-{%- if db == 'postgres' %}
+{%- if db_pooled %}
 mod database;
 {%- endif %}
 mod dummy_repository;
+{%- if extra_dbs %}
+mod extra_databases;
+{%- endif %}
+{%- if migrations == 'embedded' %}
+mod migrations;
+{%- endif %}
 mod support;

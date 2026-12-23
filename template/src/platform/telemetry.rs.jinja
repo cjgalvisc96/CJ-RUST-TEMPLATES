@@ -1,5 +1,5 @@
 {%- set complete = observability == 'complete' -%}
-{%- set pooled = complete and db == 'postgres' -%}
+{%- set pooled = complete and db_pooled -%}
 //! OpenTelemetry: traces{{ ', metrics and logs' if complete else ' and metrics' }} over OTLP — on unless `OBSERVABILITY_ENABLE=false`.
 
 use opentelemetry::{KeyValue, global, trace::TracerProvider as _};
@@ -14,12 +14,12 @@ use opentelemetry_sdk::{
 {%- endif %}
     metrics::SdkMeterProvider, propagation::TraceContextPropagator, trace::SdkTracerProvider,
 };
-{%- if pooled %}
-use sqlx::PgPool;
-{%- endif %}
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
+{% if pooled -%}
+use crate::contexts::shared::infrastructure::pool::PoolUsage;
+{% endif -%}
 use crate::platform::{config::Settings, logging::json_layer};
 
 /// The crate's own spans{{ ' and events' if complete }}: what libraries record stays out of the telemetry.
@@ -140,21 +140,20 @@ impl Providers {
 {%- if pooled %}
 
 /// Report the connections in use and idle, and the pool's limit.
-pub fn observe_pool(pool: &PgPool) {
+pub fn observe_pool(usage: impl Fn() -> PoolUsage + Clone + Send + Sync + 'static) {
     let meter = global::meter(env!("CARGO_CRATE_NAME"));
-    let limit = u64::from(pool.options().get_max_connections());
+    let limit = usage.clone();
     meter
         .u64_observable_gauge("db.client.connections.max")
-        .with_callback(move |gauge| gauge.observe(limit, &[]))
+        .with_callback(move |gauge| gauge.observe(limit().max.into(), &[]))
         .build();
-    let pool = pool.clone();
     meter
         .u64_observable_gauge("db.client.connection.count")
         .with_callback(move |gauge| {
-            let idle = pool.num_idle() as u64;
-            let used = u64::from(pool.size()).saturating_sub(idle);
-            for (state, count) in [("used", used), ("idle", idle)] {
-                gauge.observe(count, &[KeyValue::new("db.client.connection.state", state)]);
+            let PoolUsage { open, idle, .. } = usage();
+            for (state, count) in [("used", open.saturating_sub(idle)), ("idle", idle)] {
+                let state = KeyValue::new("db.client.connection.state", state);
+                gauge.observe(count.into(), &[state]);
             }
         })
         .build();

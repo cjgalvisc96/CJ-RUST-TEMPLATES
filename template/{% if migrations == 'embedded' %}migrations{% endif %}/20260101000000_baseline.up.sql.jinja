@@ -1,0 +1,38 @@
+-- Baseline schema: dummies.
+-- Every table carries the same base columns: a prefixed id, timestamps and soft delete.
+
+{% if db == 'clickhouse' -%}
+CREATE TABLE dummies (
+    id          String,
+    name        String,
+    description String,
+    created_at  DateTime64(6, 'UTC') DEFAULT now64(6),
+    updated_at  DateTime64(6, 'UTC') DEFAULT now64(6),
+    deleted_at  Nullable(DateTime64(6, 'UTC'))
+)
+ENGINE = MergeTree
+ORDER BY id
+-- UPDATE needs the numbers of the blocks.
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+{%- elif db == 'oracle' -%}
+CREATE TABLE dummies (
+    id          VARCHAR2(64 CHAR)           PRIMARY KEY,
+    name        VARCHAR2(200 CHAR)          NOT NULL,
+    -- Oracle stores an empty text as NULL.
+    description CLOB,
+    created_at  TIMESTAMP(6) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    updated_at  TIMESTAMP(6) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    deleted_at  TIMESTAMP(6) WITH TIME ZONE
+);
+{%- elif db == 'sqlserver' -%}
+CREATE TABLE dummies (
+    id          NVARCHAR(64)      PRIMARY KEY,
+    name        NVARCHAR(200)     NOT NULL,
+    description NVARCHAR(MAX)     NOT NULL,
+    created_at  DATETIMEOFFSET(6) NOT NULL DEFAULT SYSDATETIMEOFFSET(),
+    updated_at  DATETIMEOFFSET(6) NOT NULL DEFAULT SYSDATETIMEOFFSET(),
+    deleted_at  DATETIMEOFFSET(6)
+);
+-- Listings read live rows, oldest first.
+CREATE INDEX ix_dummies_live ON dummies (created_at, id) WHERE deleted_at IS NULL;
+{%- endif %}

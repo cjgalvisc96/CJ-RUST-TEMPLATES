@@ -1,0 +1,85 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await{% else %}{{ call }}.await{% endif -%}
+{%- endmacro -%}
+{%- set columns = 'id, email, password_hash' ~ (', role' if authorization else '') -%}
+//! User persistence on SQL Server.
+
+use async_trait::async_trait;
+use tiberius::Row;
+
+use crate::contexts::shared::{
+    auth::domain::{
+        entities::{User, UserId},
+        repositories::UserRepository,
+    },
+    domain::errors::DomainError,
+    infrastructure::{{ '{spans::traced, sqlserver::current_transaction}' if complete else 'sqlserver::current_transaction' }},
+};
+
+/// The codes of a duplicate in a unique constraint and in a unique index.
+const DUPLICATE_KEY: [u32; 2] = [2627, 2601];
+
+fn user(row: &Row) -> Result<User, DomainError> {
+    let text = |column| Ok::<_, DomainError>(row.try_get::<&str, _>(column)?.unwrap_or_default());
+    Ok(User {
+        id: text("id")?.parse()?,
+        email: text("email")?.to_owned(),
+        password_hash: text("password_hash")?.to_owned(),
+{%- if authorization %}
+        role: text("role")?.parse()?,
+{%- endif %}
+    })
+}
+
+async fn find(select: &'static str, value: &str) -> Result<Option<User>, DomainError> {
+    let mut transaction = current_transaction().await?;
+    let query = async { transaction.query(select, &[&value]).await?.into_row().await };
+    let row = {{ run('SELECT users', 'query') }}?;
+    row.as_ref().map(user).transpose()
+}
+
+pub struct SqlServerUserRepository;
+
+#[async_trait]
+impl UserRepository for SqlServerUserRepository {
+    async fn add(&self, user: &User) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let insert = "INSERT INTO users ({{ columns }}) VALUES (@P1, @P2, @P3{{ ', @P4' if authorization else '' }})";
+        let values: [&dyn tiberius::ToSql; {{ 4 if authorization else 3 }}] = [
+            &user.id.as_str(),
+            &user.email.as_str(),
+            &user.password_hash.as_str(),
+{%- if authorization %}
+            &user.role.as_str(),
+{%- endif %}
+        ];
+        match {{ run('INSERT users', 'transaction.execute(insert, &values)') }} {
+            Ok(_) => Ok(()),
+            Err(error) if error.code().is_some_and(|code| DUPLICATE_KEY.contains(&code)) => Err(
+                DomainError::Conflict("This email address is already registered".to_owned()),
+            ),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    async fn get(&self, id: &UserId) -> Result<Option<User>, DomainError> {
+        let select = "SELECT {{ columns }} FROM users WHERE id = @P1 AND deleted_at IS NULL";
+        find(select, id.as_str()).await
+    }
+
+    async fn get_by_email(&self, email: &str) -> Result<Option<User>, DomainError> {
+        let select = "SELECT {{ columns }} FROM users WHERE email = @P1 AND deleted_at IS NULL";
+        find(select, email).await
+    }
+{%- if authorization %}
+
+    async fn set_role(&self, user: &User) -> Result<(), DomainError> {
+        let mut transaction = current_transaction().await?;
+        let update = "UPDATE users SET role = @P2, updated_at = SYSDATETIMEOFFSET() WHERE id = @P1";
+        let values: [&dyn tiberius::ToSql; 2] = [&user.id.as_str(), &user.role.as_str()];
+        {{ run('UPDATE users', 'transaction.execute(update, &values)') }}?;
+        Ok(())
+    }
+{%- endif %}
+}

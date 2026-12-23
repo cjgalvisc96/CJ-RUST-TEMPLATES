@@ -1,0 +1,44 @@
+-- Users, for authentication.
+
+{% if db == 'clickhouse' -%}
+-- There are no unique constraints: see docs/architecture.md.
+CREATE TABLE users (
+    id            String,
+    email         String,
+    password_hash String,
+{%- if authorization %}
+    role          String,
+{%- endif %}
+    created_at    DateTime64(6, 'UTC') DEFAULT now64(6),
+    updated_at    DateTime64(6, 'UTC') DEFAULT now64(6),
+    deleted_at    Nullable(DateTime64(6, 'UTC'))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+{%- elif db == 'oracle' -%}
+CREATE TABLE users (
+    id            VARCHAR2(64 CHAR)           PRIMARY KEY,
+    email         VARCHAR2(254 CHAR)          NOT NULL UNIQUE,
+    password_hash VARCHAR2(255 CHAR)          NOT NULL,
+{%- if authorization %}
+    role          VARCHAR2(32 CHAR)           NOT NULL,
+{%- endif %}
+    created_at    TIMESTAMP(6) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    updated_at    TIMESTAMP(6) WITH TIME ZONE DEFAULT SYSTIMESTAMP NOT NULL,
+    deleted_at    TIMESTAMP(6) WITH TIME ZONE
+);
+{%- elif db == 'sqlserver' -%}
+CREATE TABLE users (
+    id            NVARCHAR(64)      PRIMARY KEY,
+    email         NVARCHAR(254)     NOT NULL,
+    password_hash NVARCHAR(255)     NOT NULL,
+{%- if authorization %}
+    role          NVARCHAR(32)      NOT NULL,
+{%- endif %}
+    created_at    DATETIMEOFFSET(6) NOT NULL DEFAULT SYSDATETIMEOFFSET(),
+    updated_at    DATETIMEOFFSET(6) NOT NULL DEFAULT SYSDATETIMEOFFSET(),
+    deleted_at    DATETIMEOFFSET(6)
+);
+CREATE UNIQUE INDEX ix_users_email ON users (email);
+{%- endif %}

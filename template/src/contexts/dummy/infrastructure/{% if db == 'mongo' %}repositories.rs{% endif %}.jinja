@@ -20,7 +20,7 @@ use crate::contexts::{
     },
     shared::{
         domain::errors::DomainError,
-        infrastructure::database::{{ '{Database, traced}' if complete else 'Database' }},
+        infrastructure::{{ '{mongo::Database, spans::traced}' if complete else 'mongo::Database' }},
     },
 };
 

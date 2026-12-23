@@ -1,0 +1,13 @@
+pub mod event_bus;
+{%- if migrations == 'embedded' %}
+pub mod migrations;
+{%- endif %}
+{%- if db_pooled and observability == 'complete' %}
+pub mod pool;
+{%- endif %}
+{%- if observability == 'complete' %}
+pub mod spans;
+{%- endif %}
+{%- for kind in db_kinds %}
+pub mod {{ kind }};
+{%- endfor %}

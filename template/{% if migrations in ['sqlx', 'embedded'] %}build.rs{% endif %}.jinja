@@ -1,0 +1,5 @@
+//! Rebuild when a migration changes: they are embedded in the binary (`{{ 'sqlx::migrate!' if migrations == 'sqlx' else 'include_dir!' }}`).
+
+fn main() {
+    println!("cargo:rerun-if-changed=migrations");
+}

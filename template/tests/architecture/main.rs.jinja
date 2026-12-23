@@ -11,7 +11,12 @@ mod harness;
 
 /// The crates of the web layer and of persistence.
 const WEB: &[&str] = &["{{ {'axum': 'axum", "tower_http', 'actix': 'actix_cors", "actix_web', 'salvo': 'salvo'}[framework] }}", "utoipa", "utoipa_swagger_ui", "validator"];
-const PERSISTENCE: &[&str] = &["{{ {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] }}"];
+const PERSISTENCE: &[&str] = &[
+{%- set crates = {'postgres': ['sqlx'], 'mongo': ['mongodb'], 'clickhouse': ['clickhouse'], 'oracle': ['oracle', 'r2d2', 'r2d2_oracle'], 'sqlserver': ['bb8', 'bb8_tiberius', 'tiberius']} %}
+{%- for kind in db_kinds %}{% for crate in crates[kind] %}
+    "{{ crate }}",
+{%- endfor %}{% endfor %}
+];
 /// The only crates business code may use.
 const DOMAIN: &[&str] = &["async_trait", "jiff", "thiserror", "uuid"];
 const APPLICATION: &[&str] = &["async_trait", "jiff", "thiserror", "tracing", "uuid"];
@@ -257,7 +262,7 @@ fn a_broken_boundary_is_noticed() {
         // A technology in the wrong layer.
         ("contexts::dummy::domain::entities", "use {serde::Serialize, std::fmt};"),
         ("contexts::dummy::infrastructure::repositories", "use utoipa::ToSchema;"),
-        ("presentation::api::app", "fn f() -> {{ {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] }}::Error { todo!() }"),
+        ("presentation::api::app", "fn f() -> {{ crates[db_kind][-1] if db != 'oracle' else 'oracle' }}::Error { todo!() }"),
         ("presentation::api::app", "use crate::contexts::dummy::infrastructure::repositories;"),
         ("presentation::api::app", "use crate::contexts::dummy::domain::entities::Dummy;"),
 {%- if auth %}

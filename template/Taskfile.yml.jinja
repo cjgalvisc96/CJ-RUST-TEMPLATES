@@ -39,6 +39,12 @@ vars:
 {%- endif %}
 
 dotenv: [".env"]
+{%- if 'oracle' in db_kinds %}
+
+env:
+  # Where the driver finds Oracle's client library (task oracle:client).
+  LD_LIBRARY_PATH: "{% raw %}{{.LD_LIBRARY_PATH}}:{{.TASKFILE_DIR}}{% endraw %}/.oracle"
+{%- endif %}
 
 silent: true
 
@@ -63,6 +69,9 @@ tasks:
 
   run:
     desc: Run the API on the host with hot reload (needs the database up — task {{ container }}:up)
+{%- if 'oracle' in db_kinds %}
+    deps: [oracle:client]
+{%- endif %}
     cmds:
       - watchexec --restart --watch src --watch Cargo.toml -- cargo run
 
@@ -86,7 +95,7 @@ tasks:
   check:files:
     desc: Scan the files for committed secrets and insecure configuration (trivy)
     cmds:
-      - "{% raw %}{{.TRIVY}}{% endraw %} fs {% raw %}{{.TRIVY_FLAGS}}{% endraw %} --scanners secret,misconfig --skip-dirs target --skip-files .env ."
+      - "{% raw %}{{.TRIVY}}{% endraw %} fs {% raw %}{{.TRIVY_FLAGS}}{% endraw %} --scanners secret,misconfig --skip-dirs target{{ ' --skip-dirs .oracle' if 'oracle' in db_kinds else '' }}{{ " --skip-dirs '**/.terraform' --skip-dirs '**/.terragrunt-cache'" if infra else '' }} --skip-files .env ."
 
   check:image:
     desc: Build the production image and scan it (trivy)
@@ -94,7 +103,11 @@ tasks:
       - defer: rm -f .image.tar
       - "{% raw %}{{.CONTAINER}}{% endraw %} build --file {{ container_file }} --target prod --tag local/{{ app_name }}:prod ."
       - "{% raw %}{{.CONTAINER}}{% endraw %} save --output .image.tar local/{{ app_name }}:prod"
-      - "{% raw %}{{.TRIVY}}{% endraw %} image {% raw %}{{.TRIVY_FLAGS}}{% endraw %} --scanners vuln --input .image.tar"
+{%- if migrations == 'atlas' and (infra or gitops) %}
+      # Not Atlas itself: its releases carry known vulnerabilities in Go libraries, in code for HTTP, SSH and gRPC.
+      # Here it only talks to the database of this application. Remove --skip-files to see them.
+{%- endif %}
+      - "{% raw %}{{.TRIVY}}{% endraw %} image {% raw %}{{.TRIVY_FLAGS}}{% endraw %} --scanners vuln{{ ' --skip-files usr/local/bin/atlas' if migrations == 'atlas' and (infra or gitops) else '' }} --input .image.tar"
 
   check:architecture:
     desc: Enforce the layer boundaries, and that what the harness and the docs name exists
@@ -118,13 +131,22 @@ tasks:
 
   # --- Tests -------------------------------------------------------------------
   test:db:
-    desc: Start the local {{ db_title }} that the integration tests run against
+    desc: Start the local {{ db_titles }} that the integration tests run against
     # A CI pipeline provides its own.
     status:
       - test -n "$CI"
     cmds:
       - task: {{ container }}:_check
-      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --wait db"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --wait {{ databases | map(attribute='service') | join(' ') }}"
+{%- if 'oracle' in db_kinds %}
+
+  oracle:client:
+    desc: Download Oracle's client library into .oracle, for running the API and the tests on this machine
+    status:
+      - test -e .oracle/libclntsh.so -a -e .oracle/libaio.so.1
+    cmds:
+      - scripts/oracle-client.sh .oracle
+{%- endif %}
 
   test:unit:
     desc: Run the unit test suite
@@ -133,19 +155,19 @@ tasks:
 
   test:integration:
     desc: Run the integration suite — repositories and the HTTP API, on {{ db_title }}
-    deps: [test:db]
+    deps: [test:db{{ ', oracle:client' if 'oracle' in db_kinds else '' }}]
     cmds:
       - cargo nextest run --locked --test integration
 
   test:all:
     desc: Run the entire test suite (unit + integration + architecture)
-    deps: [test:db]
+    deps: [test:db{{ ', oracle:client' if 'oracle' in db_kinds else '' }}]
     cmds:
       - cargo nextest run --locked
 
   test:coverage:
     desc: Run unit + integration with coverage (fails under 95 % of lines)
-    deps: [test:db]
+    deps: [test:db{{ ', oracle:client' if 'oracle' in db_kinds else '' }}]
     cmds:
       # Left out: the binaries and the OpenTelemetry wiring, which needs a collector.
       - >-
@@ -172,7 +194,7 @@ tasks:
       - "[ -f .env ] || cp .env.example .env"
 
   {{ container }}:up:
-    desc: "Build and start the local stack: {{ db_title }} and the API (hot reload)"
+    desc: "Build and start the local stack: {{ db_titles }} and the API (hot reload)"
     deps: [{{ container }}:_check]
     cmds:
       # Unless OBSERVABILITY_ENABLE=false the API exports telemetry, so its collector starts
@@ -187,7 +209,7 @@ tasks:
           echo "Observability is on → Grafana http://localhost:${HOST_GRAFANA_PORT:-3000}"
 {%- endif %}
         fi
-      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --build --wait db app"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --build --wait {{ databases | map(attribute='service') | join(' ') }} app"
       - echo "API is up → http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}  (logs — task {{ container }}:logs)"
 
   {{ container }}:down:
@@ -266,6 +288,39 @@ tasks:
     desc: Undo the last applied migration
     cmds:
       - cargo sqlx migrate revert --database-url "{% raw %}{{.DATABASE_URL}}{% endraw %}"
+{%- elif migrations == 'embedded' %}
+
+  # --- Migrations ----------------------------------------------------------------
+  migrations:apply:
+    desc: Apply pending migrations to the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} build --quiet migrate"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate"
+
+  migrations:status:
+    desc: Show the pending migrations of the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} build --quiet migrate"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate target/debug/{{ app_name }}-migrate status"
+
+  migrations:new:
+    desc: Create a new pair of up/down migrations to hand-write (NAME=add_something)
+    requires:
+      vars: [NAME]
+    cmds:
+      - |
+        file="migrations/$(date -u +%Y%m%d%H%M%S)_{% raw %}{{.NAME}}{% endraw %}"
+        echo "-- What this changes, and why." | tee "$file.up.sql" > "$file.down.sql"
+        echo "Edit $file.up.sql and $file.down.sql, then run — task migrations:apply"
+
+  migrations:revert:
+    desc: Undo the last applied migration
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} build --quiet migrate"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate target/debug/{{ app_name }}-migrate revert"
 {%- elif migrations == 'atlas' %}
 
   # --- Migrations (Atlas) ------------------------------------------------------
@@ -333,6 +388,206 @@ tasks:
         {% raw %}{{.CONTAINER}}{% endraw %} run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
           migrate hash --dir file://versions
 {%- endif %}
+
+{%- if infra %}
+  # --- Infrastructure ({{ 'Terragrunt and Terraform' if infra_engine == 'terragrunt' else 'OpenTofu' }}) -------------------------------------
+  infra:check:
+    desc: Check the infrastructure code — formatting, validity and insecure settings (no AWS account needed)
+    cmds:
+      - task: infra:validate
+      - "{% raw %}{{.TRIVY}}{% endraw %} config --quiet --severity HIGH,CRITICAL --exit-code 1 --skip-dirs '**/.terraform' --skip-dirs '**/.terragrunt-cache' infra"
+
+  infra:validate:
+    desc: Check the formatting and validity of the infrastructure code (needs no container engine)
+    cmds:
+      - "{{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} fmt -check -recursive infra"
+{%- if infra_engine == 'terragrunt' %}
+      - "terragrunt hcl fmt --check --working-dir infra"
+{%- endif %}
+      - for: [stack, account]
+        cmd: |
+          cd infra/{% raw %}{{.ITEM}}{% endraw %}
+          export TF_DATA_DIR=.terraform/check
+          {{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} init -backend=false -input=false > /dev/null
+          {{ 'terraform' if infra_engine == 'terragrunt' else 'tofu' }} validate
+
+  infra:plan:
+    desc: Show what would change in an environment (ENV=dev{{ '' if gitops else ' IMAGE=<image>' }})
+    requires:
+      vars: [ENV]
+{%- if not gitops %}
+    env:
+      TF_VAR_image: '{% raw %}{{.IMAGE | default "not-chosen-yet"}}{% endraw %}'
+{%- endif %}
+    cmds:
+      - "infra/run.sh {% raw %}{{.ENV}} plan {{.CLI_ARGS}}{% endraw %}"
+
+  infra:apply:
+    desc: Create or update an environment (ENV=dev{{ '' if gitops else ' IMAGE=<image>' }}, or ENV=account once per AWS account)
+    requires:
+      vars: [ENV]
+{%- if not gitops %}
+    env:
+      TF_VAR_image: "{% raw %}{{.IMAGE}}{% endraw %}"
+{%- endif %}
+    preconditions:
+{%- if not gitops %}
+      - sh: '[ "{% raw %}{{.ENV}}{% endraw %}" = account ] || [ -n "{% raw %}{{.IMAGE}}{% endraw %}" ]'
+        msg: "Say which image to deploy: IMAGE=<image>"
+{%- else %}
+      - sh: command -v {{ 'terragrunt' if infra_engine == 'terragrunt' else 'tofu' }}
+        msg: "Install the tools first: mise install"
+{%- endif %}
+    cmds:
+      - "infra/run.sh {% raw %}{{.ENV}} apply {{.CLI_ARGS}}{% endraw %}"
+
+  infra:destroy:
+    desc: Delete an environment and its data (ENV=dev); prod refuses until protect_data = false is applied
+    requires:
+      vars: [ENV]
+{%- if not gitops %}
+    env:
+      TF_VAR_image: "not-needed"
+{%- endif %}
+    cmds:
+      - "infra/run.sh {% raw %}{{.ENV}} destroy {{.CLI_ARGS}}{% endraw %}"
+
+  infra:cost:
+    desc: Estimate what an environment costs per month and check it against its budget (ENV=dev); needs no account
+    requires:
+      vars: [ENV]
+{%- if not gitops %}
+    env:
+      TF_VAR_image: "not-chosen-yet"
+{%- endif %}
+    cmds:
+      - infra/estimate.sh "{% raw %}{{.ENV}}{% endraw %}"
+
+  infra:_floci:
+    internal: true
+    deps: [{{ container }}:_check]
+    cmds:
+      # The network they share belongs to the local stack.
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up --no-start db"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} -f infra/local/compose.yml up -d --wait"
+
+  infra:up:
+    desc: Run the whole AWS stack on this machine, on floci (no AWS account needed)
+    deps: [infra:_floci]
+    env:
+{%- if not gitops %}
+      TF_VAR_image: "local/{{ app_name }}:prod"
+{%- endif %}
+{%- set outside = databases | selectattr('engine', 'in', ['clickhouse', 'oracle', 'sqlserver']) | list %}
+{%- if outside %}
+      TF_VAR_external_passwords: '{{ '{' }}{% for d in outside %}{{ ', ' if not loop.first else '' }}"{{ d.env }}": "{{ d.password }}"{% endfor %}{{ '}' }}'
+{%- endif %}
+    cmds:
+{%- if outside %}
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --wait {{ outside | map(attribute='service') | join(' ') }}"
+{%- endif %}
+{%- if not gitops %}
+      - "{% raw %}{{.CONTAINER}}{% endraw %} build --file {{ container_file }} --target prod --tag local/{{ app_name }}:prod ."
+{%- endif %}
+      - infra/run.sh local apply -auto-approve
+{%- if not gitops %}
+      - |
+        host=$(infra/run.sh local output -raw url 2>/dev/null | sed 's|.*://||')
+        curl -fsS --retry 10 --retry-all-errors --retry-delay 2 -H "Host: $host" "http://localhost:${HOST_ALB_PORT:-8080}/health"; echo
+        echo "The API is up behind the load balancer → curl -H 'Host: $host' http://localhost:${HOST_ALB_PORT:-8080}/health"
+{%- endif %}
+
+  infra:down:
+    desc: Delete the local AWS stack and floci with everything in it
+    env:
+{%- if not gitops %}
+      TF_VAR_image: "not-needed"
+{%- endif %}
+    cmds:
+      - infra/run.sh local destroy -auto-approve
+      - "{% raw %}{{.COMPOSE}}{% endraw %} -f infra/local/compose.yml down -v"
+{%- if gitops %}
+      - "{% raw %}{{.CONTAINER}}{% endraw %} rm --force --volumes floci-aws-{{ app_name }}-registry > /dev/null 2>&1 || true"
+{%- endif %}
+      # What infra:up made the local stack create; both stay if that stack is running.
+      - "{% raw %}{{.COMPOSE}}{% endraw %} rm --force db"
+      - "{% raw %}{{.CONTAINER}}{% endraw %} network rm {{ app_name }}-net > /dev/null 2>&1 || true"
+{%- if outside %}
+      - "{% raw %}{{.COMPOSE}}{% endraw %} down"
+{%- endif %}
+
+{% endif %}
+{%- if gitops %}
+  # --- GitOps (Argo CD) --------------------------------------------------------
+  gitops:check:
+    desc: Render every environment and check the manifests — valid Kubernetes, no insecure settings
+    cmds:
+      - task: gitops:validate
+      - "{% raw %}{{.TRIVY}}{% endraw %} config --quiet --severity HIGH,CRITICAL --exit-code 1 gitops"
+
+  gitops:validate:
+    desc: Render every environment and check that it is valid Kubernetes (needs no container engine)
+    cmds:
+      - for: [local, dev, prod]
+        cmd: |
+          echo "{% raw %}{{.ITEM}}{% endraw %}"
+          kustomize build gitops/overlays/{% raw %}{{.ITEM}}{% endraw %} > /dev/null
+          kustomize build gitops/overlays/{% raw %}{{.ITEM}}{% endraw %} | kubeconform -strict -summary -ignore-missing-schemas
+
+  gitops:release:
+    desc: Record in the repository which image an environment runs (ENV=dev IMAGE=<image>); Argo CD does the rest
+    requires:
+      vars: [ENV, IMAGE]
+    cmds:
+      - |
+        set -e
+        # On top of the latest main, whatever is checked out. Again if somebody pushes meanwhile.
+        for attempt in 1 2 3; do
+          git fetch --quiet origin main
+          git checkout --quiet --detach origin/main
+          (cd "gitops/overlays/{% raw %}{{.ENV}}{% endraw %}" && kustomize edit set image "{{ app_name }}={% raw %}{{.IMAGE}}{% endraw %}")
+          if git diff --quiet; then echo "{% raw %}{{.ENV}} already runs {{.IMAGE}}{% endraw %}"; exit 0; fi
+          git commit --quiet --all --message "deploy({% raw %}{{.ENV}}{% endraw %}): {% raw %}{{.IMAGE}}{% endraw %} [skip ci]"
+          if git push --quiet origin HEAD:main; then echo "{% raw %}{{.ENV}} will run {{.IMAGE}}{% endraw %}"; exit 0; fi
+        done
+        exit 1
+
+  gitops:up:
+{%- if infra %}
+    desc: Deploy to the local EKS cluster on floci, with the passwords and databases that infra:up created
+    deps: [infra:up]
+{%- else %}
+    desc: Deploy to a local Kubernetes cluster (kind), with the databases of the local stack
+{%- endif %}
+    cmds:
+      - "{% raw %}{{.CONTAINER}}{% endraw %} build --file {{ container_file }} --target prod --tag local/{{ app_name }}:prod ."
+      - bash gitops/local.sh up
+
+  gitops:down:
+    desc: Delete the local cluster{{ ' and the rest of the local AWS stack' if infra else '' }}
+    cmds:
+{%- if infra %}
+      - task: infra:down
+{%- else %}
+      - bash gitops/local.sh down
+{%- endif %}
+
+  gitops:bootstrap:
+    desc: Install Argo CD in the cluster of an environment and hand it this repository (ENV=dev); once per cluster
+    requires:
+      vars: [ENV]
+    cmds:
+{%- if infra %}
+      - aws eks update-kubeconfig --name "{{ app_name }}-{% raw %}{{.ENV}}{% endraw %}"
+{%- else %}
+      - 'echo "Cluster: $(kubectl config current-context)"'
+{%- endif %}
+      - kubectl apply --server-side --force-conflicts -k gitops/argocd
+      - kubectl -n argocd rollout status deployment/argocd-repo-server deployment/argocd-server --timeout 5m
+      - kubectl apply -f gitops/argocd/apps/project.yaml{{ ' -f gitops/argocd/apps/external-secrets.yaml' if infra else '' }} -f "gitops/argocd/apps/{% raw %}{{.ENV}}{% endraw %}.yaml"
+      - 'echo "Argo CD follows gitops/overlays/{% raw %}{{.ENV}}{% endraw %}. Watch it — kubectl -n argocd get applications"'
+
+{% endif %}
 
   # --- Observability -----------------------------------------------------------
   observability:up:

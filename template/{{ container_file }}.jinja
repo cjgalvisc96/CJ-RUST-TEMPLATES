@@ -3,6 +3,14 @@
 FROM docker.io/library/rust:{{ rust_version }}-slim AS base
 WORKDIR /app
 
+{% if 'oracle' in db_kinds -%}
+# --- Oracle's client library, which its driver needs ------------------------
+FROM base AS oracle-client
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl libaio1t64 unzip
+COPY scripts/oracle-client.sh ./
+RUN ./oracle-client.sh /opt/oracle
+
+{% endif -%}
 # --- Dev: hot reload for local development ----------------------------------
 FROM base AS dev
 # renovate: datasource=github-releases depName=cargo-bins/cargo-binstall
@@ -12,6 +20,10 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-cert
     && curl -sSfL "https://github.com/cargo-bins/cargo-binstall/releases/download/v${BINSTALL_VERSION}/cargo-binstall-$(uname -m)-unknown-linux-musl.tgz" \
     | tar xz -C /usr/local/cargo/bin \
     && cargo binstall --no-confirm --disable-telemetry watchexec-cli
+{%- if 'oracle' in db_kinds %}
+COPY --from=oracle-client /opt/oracle /opt/oracle
+ENV LD_LIBRARY_PATH=/opt/oracle
+{%- endif %}
 # The dependencies, in a layer that only changes with the manifests: they are built around an
 # empty project, whose own artifacts are then discarded.
 COPY Cargo.toml Cargo.lock ./
@@ -19,7 +31,7 @@ RUN mkdir -p src/bin && touch src/lib.rs \
 {%- if authorization %}
     && echo 'fn main() {}' > src/bin/change_role.rs \
 {%- endif %}
-{%- if migrations == 'sqlx' %}
+{%- if migrations in ['sqlx', 'embedded'] %}
     && echo 'fn main() {}' | tee src/main.rs src/bin/migrate.rs > build.rs \
 {%- else %}
     && echo 'fn main() {}' > src/main.rs \
@@ -35,12 +47,33 @@ CMD ["watchexec", "--restart", "--watch", "src", "--", "cargo", "run", "--locked
 FROM base AS builder
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/app/target \
+    --mount=type=cache,id={{ app_name }}-target,target=/app/target \
     cargo build --release --locked --bins \
     && mkdir /out && find target/release -maxdepth 1 -type f -name '{{ app_name }}-*' -executable -exec cp {} /out/ \;
 
+{% if infra -%}
+# --- The certificates of the AWS databases, to verify connections to them (<DB>_TLS=true) -----
+FROM base AS certificates
+COPY --from=gcr.io/distroless/cc-debian13:nonroot /etc/ssl/certs/ca-certificates.crt /tmp/system.pem
+ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /tmp/aws.pem
+RUN cat /tmp/system.pem /tmp/aws.pem > /ca-certificates.crt
+
+{% endif -%}
 # --- Prod: the binaries and nothing else — no shell, no package manager, not root ------------
 FROM gcr.io/distroless/cc-debian13:nonroot AS prod
+{%- if infra %}
+COPY --from=certificates /ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+{%- endif %}
+{%- if 'oracle' in db_kinds %}
+COPY --from=oracle-client /opt/oracle /opt/oracle
+ENV LD_LIBRARY_PATH=/opt/oracle
+{%- endif %}
+{%- if migrations == 'atlas' and (infra or gitops) %}
+# The deployment runs the migrations with this same image.
+COPY --from=docker.io/arigaio/atlas:1.4.8-community /atlas /usr/local/bin/atlas
+COPY migrations /app/migrations
+WORKDIR /app
+{%- endif %}
 COPY --from=builder /out/ /usr/local/bin/
 USER nonroot
 EXPOSE 8000

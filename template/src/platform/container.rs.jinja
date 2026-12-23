@@ -13,7 +13,8 @@ use crate::contexts::{
 {%- if authorization %}
         authorization::container::AuthorizationContainer,
 {%- endif %}
-        container::SharedContainer, infrastructure::database::Database,
+        container::SharedContainer,
+        infrastructure::{ {{- db_kinds | join(', ') }}},
     },
 };
 use crate::platform::config::Settings;
@@ -31,17 +32,19 @@ pub struct ApplicationContainer {
 }
 
 impl ApplicationContainer {
-    /// Opens no connection yet, but needs a Tokio runtime for the database {{ 'pool' if db == 'postgres' else 'client' }}'s upkeep.
+    /// Opens no connection yet, but needs a Tokio runtime for the database {{ 'pool' if db_pooled else 'client' }}'s upkeep.
     pub fn new(settings: Settings) -> anyhow::Result<Self> {
-{%- if db == 'postgres' %}
-        let database = Database::new(
-            settings.database_options(),
+{%- for d in databases %}
+        let {{ d.provider }} = {{ d.kind }}::Database::new(
+{%- if d.kind == 'mongo' %}settings.{{ d.provider }}_options(), &settings.{{ d.var }}_name)?;
+{%- elif d.kind == 'clickhouse' %}settings.{{ d.provider }}_client());
+{%- else %}
+            settings.{{ d.provider }}_options(),
             settings.db_pool_max_connections,
         );
-{%- elif db == 'mongo' %}
-        let database = Database::new(settings.database_options(), &settings.db_name)?;
 {%- endif %}
-        let shared = SharedContainer::new(database);
+{%- endfor %}
+        let shared = SharedContainer::new({{ databases | map(attribute='provider') | join(', ') }});
         Ok(Self {
 {%- if auth %}
             auth: AuthContainer::new(
@@ -64,6 +67,6 @@ impl ApplicationContainer {
     }
 
     pub async fn close(&self) {
-        self.shared.database.close().await;
+        self.shared.close().await;
     }
 }

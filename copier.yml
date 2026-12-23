@@ -66,17 +66,29 @@ module_name:
   validator: >-
     {% if not (module_name | regex_search('^[a-z][a-z0-9_]*$')) %}
     Must be a valid lowercase Rust identifier.
-    {% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'argon2', 'jiff', 'jsonwebtoken', 'regex', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn'] %}
+    {% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'argon2', 'jiff', 'jsonwebtoken', 'regex', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn', 'clickhouse', 'oracle', 'r2d2', 'bb8', 'tiberius', 'time'] %}
     "{{ module_name }}" is a Rust keyword or a crate this project depends on — pick another name.
     {% endif %}
 
 db:
   type: str
-  help: Database
-  choices:
+  help: Main database — it holds the tables of the app
+  choices: &databases
     PostgreSQL: postgres
+    Aurora (PostgreSQL-compatible): aurora
     MongoDB: mongo
+    ClickHouse: clickhouse
+    Oracle: oracle
+    SQL Server: sqlserver
   default: postgres
+
+extra_dbs:
+  type: str
+  help: Databases to use next to the main one (connection, health check, local container)
+  multiselect: true
+  choices: *databases
+  default: []
+  validator: "{% if db in extra_dbs %}{{ db }} is already the main database.{% endif %}"
 
 db_name:
   type: str
@@ -90,12 +102,13 @@ db_name:
 db_migration:
   type: str
   help: >-
-    Migration tool for PostgreSQL — sqlx: hand-written up/down SQL files, embedded in the binary;
+    Migration tool for PostgreSQL and Aurora — sqlx: hand-written up/down SQL files, embedded in the binary;
     atlas: versioned SQL files generated from a declarative schema (Community edition)
   choices:
     sqlx: sqlx
     Atlas: atlas
   default: sqlx
+  when: "{{ db in ['postgres', 'aurora'] }}"
 
 auth:
   type: bool
@@ -123,6 +136,33 @@ authorization_engine:
     RBAC (roles with permissions): rbac
   default: rbac
   when: "{{ authorization }}"
+
+infra:
+  type: bool
+  help: Infrastructure as code for AWS (dev and prod), which also runs locally on floci
+  default: false
+
+infra_engine:
+  type: str
+  help: Infrastructure tool
+  choices:
+    Terragrunt, running Terraform: terragrunt
+    OpenTofu: opentofu
+  default: terragrunt
+  when: "{{ infra }}"
+
+gitops:
+  type: bool
+  help: Kubernetes manifests, synced from this repository (the API then runs on Kubernetes, not on ECS)
+  default: false
+
+gitops_engine:
+  type: str
+  help: GitOps tool
+  choices:
+    Argo CD: argo
+  default: argo
+  when: "{{ gitops }}"
 
 container:
   type: str
@@ -199,22 +239,81 @@ rust_minor:
   when: false
   default: "{{ rust_version.split('.')[:2] | join('.') }}"
 
+# Every chosen database, the main one first. `var`, `env`, `service` and `provider` are what it is
+# called in the settings, the environment, the compose file and the container; the main one keeps
+# the short names (db_host, DB_HOST, db, database).
+databases:
+  type: yaml
+  when: false
+  default: |-
+    {%- set specs = {
+      'postgres': {'title': 'PostgreSQL', 'port': 5432},
+      'aurora': {'title': 'Aurora PostgreSQL', 'port': 5432},
+      'mongo': {'title': 'MongoDB', 'port': 27017},
+      'clickhouse': {'title': 'ClickHouse', 'port': 8123},
+      'oracle': {'title': 'Oracle', 'port': 1521},
+      'sqlserver': {'title': 'SQL Server', 'port': 1433},
+    } %}
+    {%- set taken = [] %}
+    [
+    {%- for engine in [db] + extra_dbs %}
+    {%- set main = loop.first %}
+    {%- set spec = specs[engine] %}
+    {{ {
+      'engine': engine, 'kind': 'postgres' if engine == 'aurora' else engine, 'main': main, 'title': spec.title, 'port': spec.port,
+      'host_port': spec.port + (1 if spec.port in taken else 0),
+      'var': 'db' if main else engine, 'env': 'DB' if main else engine | upper,
+      'service': 'db' if main else engine, 'provider': 'database' if main else engine,
+      'uow': 'unit_of_work' if main else engine ~ '_unit_of_work',
+      'user': 'sa' if engine == 'sqlserver' else module_name,
+      'password': 'Changeme-1' if engine == 'sqlserver' else 'changeme',
+    } | to_json }},
+    {%- set _ = taken.append(spec.port) %}
+    {%- endfor %}
+    ]
+
 db_title:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB'}[db] }}"
+  default: "{{ databases[0].title }}"
+
+# "PostgreSQL, ClickHouse and MongoDB", for the documentation.
+db_titles:
+  type: str
+  when: false
+  default: >-
+    {%- set titles = databases | map(attribute='title') | list -%}
+    {{ titles[0] if titles | length == 1 else titles[:-1] | join(', ') ~ ' and ' ~ titles[-1] }}
 
 db_port:
   type: str
   when: false
-  default: "{{ {'postgres': '5432', 'mongo': '27017'}[db] }}"
+  default: "{{ databases[0].port }}"
 
-# How the schema reaches the database: sqlx migrations or versioned SQL applied by Atlas
-# (PostgreSQL, chosen with db_migration), or nothing at all.
+# What the code calls the main database: Aurora is a PostgreSQL.
+db_kind:
+  type: str
+  when: false
+  default: "{{ databases[0].kind }}"
+
+db_kinds:
+  type: yaml
+  when: false
+  default: "{{ databases | map(attribute='kind') | unique | list | to_json }}"
+
+# Whether the main database has transactions and a pool of connections.
+db_pooled:
+  type: bool
+  when: false
+  default: "{{ db_kind in ['postgres', 'oracle', 'sqlserver'] }}"
+
+# How the schema of the main database is managed: sqlx migrations or versioned SQL applied by Atlas
+# (PostgreSQL, chosen with db_migration), SQL files that the project's own runner applies, or
+# nothing at all.
 migrations:
   type: str
   when: false
-  default: "{{ {'postgres': db_migration, 'mongo': 'none'}[db] }}"
+  default: "{{ 'none' if db == 'mongo' else db_migration if db in ['postgres', 'aurora'] else 'embedded' }}"
 
 # Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
 obs_stack:
@@ -232,10 +331,24 @@ container_file:
   when: false
   default: "{{ 'Containerfile' if container == 'podman' else 'Dockerfile' }}"
 
-repository_struct:
+# Where the pipeline pushes the image. With infra it is the ECR repository of infra/account.
+registry:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgresDummyRepository', 'mongo': 'MongoDummyRepository'}[db] }}"
+  default: >-
+    {{ ('CHANGE-ME.dkr.ecr.us-east-1.amazonaws.com/' ~ app_name) if infra
+    else {'github': 'ghcr.io/CHANGE-ME/', 'gitlab': 'registry.gitlab.com/CHANGE-ME/'}[git_repo] ~ app_name }}
+
+repository_url:
+  type: str
+  when: false
+  default: "https://{{ {'github': 'github.com', 'gitlab': 'gitlab.com'}[git_repo] }}/CHANGE-ME/{{ app_name }}.git"
+
+# The prefix of the structs that work on the main database, e.g. PostgresDummyRepository.
+db_struct:
+  type: str
+  when: false
+  default: "{{ {'postgres': 'Postgres', 'mongo': 'Mongo', 'clickhouse': 'ClickHouse', 'oracle': 'Oracle', 'sqlserver': 'SqlServer'}[db_kind] }}"
 
 ci_file:
   type: str

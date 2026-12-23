@@ -1,14 +1,18 @@
+{%- set has_pool = db_kinds | reject('in', ['mongo', 'clickhouse']) | list | length > 0 -%}
 //! Application settings, read from the environment (the binaries load `.env` into it first).
 
 use anyhow::ensure;
 use config::{Config, Environment};
-{% if db == 'mongo' -%}
-use mongodb::options::{ClientOptions, Credential, ServerAddress};
+{% if 'mongo' in db_kinds -%}
+use mongodb::options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions};
+{% endif -%}
+{% if 'oracle' in db_kinds -%}
+use r2d2_oracle::OracleConnectionManager;
 {% endif -%}
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-{%- if db == 'postgres' %}
-use sqlx::postgres::PgConnectOptions;
+{%- if 'postgres' in db_kinds %}
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
 {%- endif %}
 
 /// The environment the service runs in.
@@ -34,6 +38,9 @@ impl Owner {
 /// One field per environment variable, in lower case. `Debug` redacts the secrets.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
+{%- if databases | length > 2 %}
+#[allow(clippy::struct_excessive_bools, reason = "each is a variable of its own")]
+{%- endif %}
 pub struct Settings {
     pub owner: Owner,
     pub app_name: String,
@@ -42,16 +49,23 @@ pub struct Settings {
     pub log_level: String,
     /// Comma-separated origins, or `*`.
     pub cors_allow_origins: String,
+{%- for d in databases %}
 
-    pub db_host: String,
-    pub db_port: u16,
-    pub db_name: String,
-    pub db_user: String,
-    pub db_password: SecretString,
-{%- if db == 'mongo' %}
-    pub db_auth_source: String,
+    // {{ d.title }}
+    pub {{ d.var }}_host: String,
+    pub {{ d.var }}_port: u16,
+    pub {{ d.var }}_name: String,
+    pub {{ d.var }}_user: String,
+    pub {{ d.var }}_password: SecretString,
+    /// Encrypt the connection and verify the server.
+    pub {{ d.var }}_tls: bool,
+{%- if d.kind == 'mongo' %}
+    pub {{ d.var }}_auth_source: String,
 {%- endif %}
-{%- if db == 'postgres' %}
+{%- endfor %}
+{%- if has_pool %}
+
+    /// Of {{ 'each' if databases | length > 1 else 'the' }} connection pool.
     pub db_pool_max_connections: u32,
 {%- endif %}
 {%- if auth %}
@@ -75,15 +89,18 @@ impl Default for Settings {
             api_port: 8000,
             log_level: "info".to_owned(),
             cors_allow_origins: "*".to_owned(),
-            db_host: "localhost".to_owned(),
-            db_port: {{ db_port }},
-            db_name: "{{ db_name }}".to_owned(),
-            db_user: "{{ module_name }}".to_owned(),
-            db_password: "changeme".into(),
-{%- if db == 'mongo' %}
-            db_auth_source: "admin".to_owned(),
+{%- for d in databases %}
+            {{ d.var }}_host: "localhost".to_owned(),
+            {{ d.var }}_port: {{ d.host_port }},
+            {{ d.var }}_name: "{{ db_name }}".to_owned(),
+            {{ d.var }}_user: "{{ d.user }}".to_owned(),
+            {{ d.var }}_password: "{{ d.password }}".into(),
+            {{ d.var }}_tls: false,
+{%- if d.kind == 'mongo' %}
+            {{ d.var }}_auth_source: "admin".to_owned(),
 {%- endif %}
-{%- if db == 'postgres' %}
+{%- endfor %}
+{%- if has_pool %}
             db_pool_max_connections: 20,
 {%- endif %}
 {%- if auth %}
@@ -114,7 +131,9 @@ impl Settings {
         );
 {%- endif %}
         let secrets = [
-            ("DB_PASSWORD", &settings.db_password),
+{%- for d in databases %}
+            ("{{ d.env }}_PASSWORD", &settings.{{ d.var }}_password),
+{%- endfor %}
 {%- if auth %}
             ("JWT_SECRET", &settings.jwt_secret),
 {%- endif %}
@@ -135,36 +154,99 @@ impl Settings {
             .map(str::trim)
             .filter(|origin| !origin.is_empty())
     }
-{%- if db == 'postgres' %}
+{%- for d in databases %}
+{%- if d.kind == 'postgres' %}
 
     #[must_use]
-    pub fn database_options(&self) -> PgConnectOptions {
+    pub fn {{ d.provider }}_options(&self) -> PgConnectOptions {
+        let tls = if self.{{ d.var }}_tls {
+            PgSslMode::VerifyFull
+        } else {
+            PgSslMode::Prefer
+        };
         PgConnectOptions::new_without_pgpass()
-            .host(&self.db_host)
-            .port(self.db_port)
-            .database(&self.db_name)
-            .username(&self.db_user)
-            .password(self.db_password.expose_secret())
+            .host(&self.{{ d.var }}_host)
+            .port(self.{{ d.var }}_port)
+            .database(&self.{{ d.var }}_name)
+            .username(&self.{{ d.var }}_user)
+            .password(self.{{ d.var }}_password.expose_secret())
+            .ssl_mode(tls)
             .application_name(&self.app_name)
     }
-{%- elif db == 'mongo' %}
+{%- elif d.kind == 'mongo' %}
 
     #[must_use]
-    pub fn database_options(&self) -> ClientOptions {
+    pub fn {{ d.provider }}_options(&self) -> ClientOptions {
         let server = ServerAddress::Tcp {
-            host: self.db_host.clone(),
-            port: Some(self.db_port),
+            host: self.{{ d.var }}_host.clone(),
+            port: Some(self.{{ d.var }}_port),
         };
         let credential = Credential::builder()
-            .username(self.db_user.clone())
-            .password(self.db_password.expose_secret().to_owned())
-            .source(self.db_auth_source.clone())
+            .username(self.{{ d.var }}_user.clone())
+            .password(self.{{ d.var }}_password.expose_secret().to_owned())
+            .source(self.{{ d.var }}_auth_source.clone())
             .build();
-        ClientOptions::builder()
+        let mut options = ClientOptions::builder()
             .hosts(vec![server])
             .credential(credential)
             .app_name(self.app_name.clone())
-            .build()
+            .build();
+        if self.{{ d.var }}_tls {
+            let mut tls = TlsOptions::default();
+            // Where the image keeps the certificates it trusts, those of AWS included.
+            tls.ca_file_path = std::env::var_os("SSL_CERT_FILE").map(Into::into);
+            options.tls = Some(Tls::Enabled(tls));
+            // DocumentDB, the MongoDB of AWS, has no retryable writes.
+            options.retry_writes = Some(false);
+        }
+        options
+    }
+{%- elif d.kind == 'clickhouse' %}
+
+    #[must_use]
+    pub fn {{ d.provider }}_client(&self) -> clickhouse::Client {
+        let scheme = if self.{{ d.var }}_tls { "https" } else { "http" };
+        let (host, port) = (&self.{{ d.var }}_host, self.{{ d.var }}_port);
+        clickhouse::Client::default()
+            .with_url(format!("{scheme}://{host}:{port}"))
+            .with_database(&self.{{ d.var }}_name)
+            .with_user(&self.{{ d.var }}_user)
+            .with_password(self.{{ d.var }}_password.expose_secret())
+            .with_product_info(&self.app_name, env!("CARGO_PKG_VERSION"))
+    }
+{%- elif d.kind == 'oracle' %}
+
+    #[must_use]
+    pub fn {{ d.provider }}_options(&self) -> OracleConnectionManager {
+        // With TLS, trust the certificates of the system.
+        let (protocol, trust) = if self.{{ d.var }}_tls {
+            ("tcps://", "&wallet_location=SYSTEM")
+        } else {
+            ("", "")
+        };
+        let (host, port, service) = (&self.{{ d.var }}_host, self.{{ d.var }}_port, &self.{{ d.var }}_name);
+        let password = self.{{ d.var }}_password.expose_secret();
+        let address = format!("{protocol}{host}:{port}/{service}?connect_timeout=3{trust}");
+        OracleConnectionManager::new(&self.{{ d.var }}_user, password, &address)
+    }
+{%- elif d.kind == 'sqlserver' %}
+
+    /// Always encrypted; without TLS on, the server's certificate is not verified.
+    #[must_use]
+    pub fn {{ d.provider }}_options(&self) -> tiberius::Config {
+        let mut options = tiberius::Config::new();
+        options.host(&self.{{ d.var }}_host);
+        options.port(self.{{ d.var }}_port);
+        options.database(&self.{{ d.var }}_name);
+        options.application_name(&self.app_name);
+        let password = self.{{ d.var }}_password.expose_secret();
+        options.authentication(tiberius::AuthMethod::sql_server(&self.{{ d.var }}_user, password));
+        options.encryption(tiberius::EncryptionLevel::Required);
+        if !self.{{ d.var }}_tls {
+            options.trust_cert();
+        }
+        options
     }
 {%- endif %}
+{%- endfor %}
 }

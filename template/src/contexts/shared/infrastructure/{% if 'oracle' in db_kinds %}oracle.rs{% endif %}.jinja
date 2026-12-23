@@ -1,0 +1,173 @@
+{%- set main = db_kind == 'oracle' -%}
+//! Oracle persistence (rust-oracle, on Oracle's own client library): the connection pool and the
+//! Unit of Work.
+//!
+//! The driver blocks its thread, so all of its work runs on Tokio's blocking threads.
+
+use std::{fmt::Display, sync::Arc, time::Duration};
+
+use oracle::Connection;
+use r2d2::{Pool, PooledConnection};
+use r2d2_oracle::OracleConnectionManager;
+use tokio::{sync::Mutex, task::spawn_blocking};
+
+{% if main and observability == 'complete' -%}
+use crate::contexts::shared::{domain::errors::DomainError, infrastructure::pool::PoolUsage};
+{%- else -%}
+use crate::contexts::shared::domain::errors::DomainError;
+{%- endif %}
+
+/// Fail fast when the database is down or the pool is exhausted, instead of piling up requests.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
+
+impl From<oracle::Error> for DomainError {
+    fn from(error: oracle::Error) -> Self {
+        Self::unexpected(error)
+    }
+}
+
+#[derive(Clone)]
+pub struct Database {
+    pool: Pool<OracleConnectionManager>,
+}
+
+impl Database {
+    /// Connections open on demand, so this succeeds even while the database is down.
+    #[must_use]
+    pub fn new(manager: OracleConnectionManager, max_connections: u32) -> Self {
+        let pool = Pool::builder()
+            .max_size(max_connections)
+            .min_idle(Some(0))
+            .connection_timeout(ACQUIRE_TIMEOUT)
+            .build_unchecked(manager);
+        Self { pool }
+    }
+
+    async fn acquire(&self) -> Result<Session, DomainError> {
+        let pool = self.pool.clone();
+        let connection = spawn_blocking(move || pool.get()).await;
+        let connection = connection.map_err(DomainError::unexpected)?;
+        Ok(Session(Some(connection.map_err(DomainError::unexpected)?)))
+    }
+
+    pub async fn ping(&self) -> Result<(), DomainError> {
+        let transaction = Transaction::new(self.acquire().await?);
+        let ping = transaction.run(Connection::ping);
+        Ok(ping.await?)
+    }
+{%- if main %}
+
+    /// Run one statement of a migration.
+    pub async fn execute(&self, statement: &str) -> Result<(), DomainError> {
+        let transaction = Transaction::new(self.acquire().await?);
+        let statement = statement.to_owned();
+        let run = transaction.run(move |connection| {
+            connection.execute(&statement, &[])?;
+            connection.commit()
+        });
+        Ok(run.await?)
+    }
+
+    /// The text in the first column of every row.
+    pub async fn texts(&self, query: &str) -> Result<Vec<String>, DomainError> {
+        let transaction = Transaction::new(self.acquire().await?);
+        let query = query.to_owned();
+        let run = transaction.run(move |connection| {
+            connection.query_as::<String>(&query, &[])?.collect()
+        });
+        Ok(run.await?)
+    }
+{%- if observability == 'complete' %}
+
+    #[must_use]
+    pub fn usage(&self) -> PoolUsage {
+        let state = self.pool.state();
+        PoolUsage {
+            max: self.pool.max_size(),
+            open: state.connections,
+            idle: state.idle_connections,
+        }
+    }
+{%- endif %}
+{%- endif %}
+
+    #[allow(clippy::unused_async, reason = "same interface whatever the database")]
+    pub async fn close(&self) {}
+}
+
+/// A connection of the pool, which goes back without an open transaction.
+struct Session(Option<PooledConnection<OracleConnectionManager>>);
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            // Before the pool gets it back: the next one would see, and commit, what is left here.
+            spawn_blocking(move || drop(connection.rollback()));
+        }
+    }
+}
+
+/// The transaction of one operation. Its statements run one after another.
+#[derive(Clone)]
+pub struct Transaction(Arc<Mutex<Session>>);
+
+impl Transaction {
+    fn new(session: Session) -> Self {
+        Self(Arc::new(Mutex::new(session)))
+    }
+
+    /// Run `work` on the connection, on a thread that may block.
+    pub async fn run<T: Send + 'static>(
+        self,
+        work: impl FnOnce(&Connection) -> Result<T, oracle::Error> + Send + 'static,
+    ) -> Result<T, oracle::Error> {
+        let session = self.0.lock_owned().await;
+        let work = spawn_blocking(move || match &session.0 {
+            Some(connection) => work(connection),
+            None => Err(internal(&"the transaction has ended")),
+        });
+        work.await.unwrap_or_else(|error| Err(internal(&error)))
+    }
+}
+
+fn internal(cause: &dyn Display) -> oracle::Error {
+    oracle::Error::new(oracle::ErrorKind::InternalError, cause.to_string())
+}
+
+tokio::task_local! {
+    static TRANSACTION: Transaction;
+}
+
+/// The transaction of the Unit of Work in progress — what repositories run their statements on.
+pub fn current_transaction() -> Result<Transaction, DomainError> {
+    TRANSACTION
+        .try_with(Clone::clone)
+        .map_err(|_| DomainError::unexpected("no transaction: run this in UnitOfWork::run"))
+}
+
+/// One transaction per operation: commits on success, rolls back on error.
+///
+/// An operation dropped half-way (a client that hung up, a panic) is rolled back too.
+#[derive(Clone)]
+pub struct UnitOfWork {
+    database: Database,
+}
+
+impl UnitOfWork {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            database: database.clone(),
+        }
+    }
+
+    pub async fn run<T>(
+        &self,
+        operation: impl Future<Output = Result<T, DomainError>>,
+    ) -> Result<T, DomainError> {
+        let transaction = Transaction::new(self.database.acquire().await?);
+        let output = TRANSACTION.scope(transaction.clone(), operation).await?;
+        transaction.run(Connection::commit).await?;
+        Ok(output)
+    }
+}

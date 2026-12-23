@@ -8,6 +8,7 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use {{ module_name }}::platform::{
     config::{Owner, Settings},
+    container::ApplicationContainer,
     logging::json_layer,
 };
 
@@ -30,8 +31,9 @@ fn unset_variables_keep_their_default() {
 #[test]
 fn variables_are_read_with_their_type() {
     let settings = settings(&[
-        ("OWNER", "prod"),
-        ("DB_PASSWORD", "s3cret"),
+        ("OWNER", "prod"),{%- for d in databases %}
+        ("{{ d.env }}_PASSWORD", "s3cret"),
+{%- endfor %}
 {%- if auth %}
         ("JWT_SECRET", "0123456789abcdef0123456789abcdef"),
 {%- endif %}
@@ -59,7 +61,7 @@ fn a_wrong_value_is_an_error() {
 
 #[test]
 fn only_the_local_environment_accepts_the_development_secrets() {
-    let defaults = [("DB_PASSWORD", "changeme"){{ ', ("JWT_SECRET", "changeme-only-for-local-development")' if auth else '' }}];
+    let defaults = [{% for d in databases %}{{ ', ' if not loop.first else '' }}("{{ d.env }}_PASSWORD", "{{ d.password }}"){% endfor %}{{ ', ("JWT_SECRET", "changeme-only-for-local-development")' if auth else '' }}];
     assert!(settings(&defaults).is_ok());
     for owner in ["dev", "prod"] {
         for (name, value) in defaults {
@@ -73,6 +75,30 @@ fn only_the_local_environment_accepts_the_development_secrets() {
     }
 }
 
+#[tokio::test]
+async fn tls_is_a_setting_of_each_database() {
+    for tls in ["true", "false"] {
+        let settings = settings(&[
+{%- for d in databases %}
+            ("{{ d.env }}_TLS", tls),
+{%- endfor %}
+        ])
+        .unwrap();
+{%- for d in databases %}
+        assert_eq!(settings.{{ d.var }}_tls, tls == "true");
+{%- if d.kind == 'postgres' %}
+        let verified = matches!(
+            settings.{{ d.provider }}_options().get_ssl_mode(),
+            sqlx::postgres::PgSslMode::VerifyFull
+        );
+        assert_eq!(verified, settings.{{ d.var }}_tls);
+{%- elif d.kind == 'mongo' %}
+        assert_eq!(settings.{{ d.provider }}_options().tls.is_some(), settings.{{ d.var }}_tls);
+{%- endif %}
+{%- endfor %}
+        ApplicationContainer::new(settings).unwrap();
+    }
+}
 
 #[test]
 fn a_password_is_kept_as_written_and_never_printed() {

@@ -14,5 +14,6 @@ runs:
         tool: cargo-nextest,cargo-llvm-cov,cargo-deny,cargo-machete
     - shell: bash
       run: |
+        sudo apt-get update -qq && sudo apt-get install -y -qq libaio1t64 # for Oracle's client library, with DB=oracle
         git config --global user.name "ci"
         git config --global user.email "ci@example.invalid"
