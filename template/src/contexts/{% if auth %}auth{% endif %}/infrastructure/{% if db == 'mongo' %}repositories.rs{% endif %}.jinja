@@ -13,13 +13,13 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::domain::{
         entities::{User, UserId},
         repositories::UserRepository,
     },
-    domain::errors::DomainError,
-    infrastructure::{{ '{mongo::Database, spans::traced}' if complete else 'mongo::Database' }},
+    shared::domain::errors::DomainError,
+    shared::infrastructure::{{ '{mongo::Database, spans::traced}' if complete else 'mongo::Database' }},
 };
 
 #[derive(Serialize, Deserialize)]

@@ -1,0 +1,36 @@
+//! The auth context's side of its contract (`contexts/shared/contracts/auth.rs`).
+
+use std::sync::Arc;
+
+use crate::contexts::{
+    auth::{{ '{application::ports::{Authorizer, TokenService}, domain::roles::Role}' if authorization else 'application::ports::TokenService' }},
+    shared::{
+        contracts::auth::{AuthService, Principal},
+        domain::errors::DomainError,
+    },
+};
+
+pub struct AuthContractService {
+    tokens: Arc<dyn TokenService>,
+{%- if authorization %}
+    authorizer: Arc<dyn Authorizer>,
+{%- endif %}
+}
+
+impl AuthContractService {
+    pub fn new(tokens: Arc<dyn TokenService>{{ ', authorizer: Arc<dyn Authorizer>' if authorization else '' }}) -> Self {
+        Self { tokens{{ ', authorizer' if authorization else '' }} }
+    }
+}
+
+impl AuthService for AuthContractService {
+    fn authenticate(&self, token: &str) -> Result<Principal, DomainError> {
+        self.tokens.verify_access(token)
+    }
+{%- if authorization %}
+
+    fn authorize(&self, principal: &Principal, permission: &str) -> Result<(), DomainError> {
+        self.authorizer.require(principal.role.parse::<Role>()?, permission)
+    }
+{%- endif %}
+}

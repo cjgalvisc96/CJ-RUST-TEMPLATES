@@ -1,9 +1,9 @@
 //! The user — pure Rust.
 
 {% if authorization -%}
-use crate::contexts::shared::{
-    authorization::domain::entities::Role,
-    domain::{
+use crate::contexts::{
+    auth::domain::roles::Role,
+    shared::domain::{
         entities::{Entity, EntityId},
         errors::DomainError,
     },

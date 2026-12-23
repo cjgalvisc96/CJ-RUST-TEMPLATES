@@ -1,0 +1,6 @@
+pub mod {{ auth_engine }};
+pub mod passwords;
+{%- if authorization %}
+pub mod {{ authorization_engine }};
+{%- endif %}
+pub mod repositories;

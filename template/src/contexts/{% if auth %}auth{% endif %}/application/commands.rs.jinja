@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use tracing::{info, warn};
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::{
         application::{
             dto::{Credentials, TokenPair, UserOutput},
@@ -13,12 +13,12 @@ use crate::contexts::shared::{
         domain::{
             entities::{User, normalise_email},
             repositories::UserRepository,
+{%- if authorization %}
+            roles::Role,
+{%- endif %}
         },
     },
-{%- if authorization %}
-    authorization::domain::entities::Role,
-{%- endif %}
-    domain::errors::DomainError,
+    shared::domain::errors::DomainError,
 };
 
 pub struct RegisterUserCommand {

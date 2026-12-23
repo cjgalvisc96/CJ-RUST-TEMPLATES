@@ -7,13 +7,13 @@
 
 use async_trait::async_trait;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::domain::{
         entities::{User, UserId},
         repositories::UserRepository,
     },
-    domain::errors::DomainError,
-    infrastructure::{{ '{oracle::current_transaction, spans::traced}' if complete else 'oracle::current_transaction' }},
+    shared::domain::errors::DomainError,
+    shared::infrastructure::{{ '{oracle::current_transaction, spans::traced}' if complete else 'oracle::current_transaction' }},
 };
 
 type UserRow = (String, String, String{{ ', String' if authorization else '' }});

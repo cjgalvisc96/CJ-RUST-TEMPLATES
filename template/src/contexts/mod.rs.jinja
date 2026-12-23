@@ -1,4 +1,6 @@
 //! Bounded contexts. They never import each other: they talk through `shared::contracts`.
-
+{% if auth %}
+pub mod auth;
+{%- endif %}
 pub mod dummy;
 pub mod shared;

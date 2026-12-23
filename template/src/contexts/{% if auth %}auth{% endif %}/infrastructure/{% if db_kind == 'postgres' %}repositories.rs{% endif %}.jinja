@@ -8,13 +8,13 @@
 use async_trait::async_trait;
 use sqlx::FromRow;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::domain::{
         entities::{User, UserId},
         repositories::UserRepository,
     },
-    domain::errors::DomainError,
-    infrastructure::{{ '{postgres::current_transaction, spans::traced}' if complete else 'postgres::current_transaction' }},
+    shared::domain::errors::DomainError,
+    shared::infrastructure::{{ '{postgres::current_transaction, spans::traced}' if complete else 'postgres::current_transaction' }},
 };
 
 #[derive(FromRow)]

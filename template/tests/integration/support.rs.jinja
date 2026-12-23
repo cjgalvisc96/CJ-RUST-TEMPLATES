@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use {{ module_name }}::{
 {%- if auth %}
-    contexts::shared::{ {{- 'auth::domain::entities::User, authorization::domain::entities::Role' if authorization else 'auth::domain::entities::User' }}},
+    contexts::auth::domain::{{ '{entities::User, roles::Role}' if authorization else 'entities::User' }},
 {%- endif %}
 {%- if migrations == 'embedded' %}
     contexts::shared::infrastructure::migrations,

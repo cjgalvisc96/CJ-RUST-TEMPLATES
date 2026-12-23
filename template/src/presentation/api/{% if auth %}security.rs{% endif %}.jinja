@@ -3,25 +3,19 @@
 {% if authorization -%}
 use std::sync::Arc;
 
+{% endif -%}
 use crate::{
     contexts::shared::{
-        auth::application::dto::Principal, authorization::application::ports::Authorizer,
-        domain::errors::DomainError,
+        contracts::auth::{{ '{AuthService, Principal}' if authorization else 'Principal' }}, domain::errors::DomainError,
     },
     platform::container::ApplicationContainer,
 };
-{%- else -%}
-use crate::{
-    contexts::shared::{auth::application::dto::Principal, domain::errors::DomainError},
-    platform::container::ApplicationContainer,
-};
-{%- endif %}
 
 /// The user behind the access token of a request. A handler that takes one is protected.
 pub(super) struct Caller {
     pub(super) principal: Principal,
 {%- if authorization %}
-    authorizer: Arc<dyn Authorizer>,
+    service: Arc<dyn AuthService>,
 {%- endif %}
 }
 
@@ -39,9 +33,9 @@ impl Caller {
                 DomainError::Unauthenticated("This route needs an access token".to_owned())
             })?;
         Ok(Self {
-            principal: container.auth.tokens.verify_access(token)?,
+            principal: container.auth.service.authenticate(token)?,
 {%- if authorization %}
-            authorizer: Arc::clone(&container.authorization.authorizer),
+            service: Arc::clone(&container.auth.service),
 {%- endif %}
         })
     }
@@ -49,7 +43,7 @@ impl Caller {
 
     /// Lets through only the users whose role grants the permission.
     pub(super) fn require(&self, permission: &str) -> Result<(), DomainError> {
-        self.authorizer.require(self.principal.role, permission)
+        self.service.authorize(&self.principal, permission)
     }
 {%- endif %}
 }

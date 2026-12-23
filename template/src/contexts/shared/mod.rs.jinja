@@ -1,12 +1,6 @@
 //! Shared kernel — cross-cutting domain and infrastructure primitives.
 
 pub mod application;
-{%- if auth %}
-pub mod auth;
-{%- endif %}
-{%- if authorization %}
-pub mod authorization;
-{%- endif %}
 pub mod container;
 pub mod contracts;
 pub mod domain;

@@ -9,9 +9,12 @@ use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 
 use {{ module_name }}::{
-    contexts::shared::{
-        auth::domain::entities::{User, UserId},
-        {{ 'authorization::domain::entities::Role, ' if authorization else '' }}domain::errors::DomainError,
+    contexts::{
+        auth::domain::{
+            entities::{User, UserId},
+            {{ 'roles::Role,' if authorization else '' }}
+        },
+        shared::domain::errors::DomainError,
     },
     platform::container::ApplicationContainer,
 };

@@ -1,4 +1,4 @@
-//! Authorization: what each user may do.
+//! The auth context: users, passwords and tokens, and what each user may do.
 
 pub mod application;
 pub mod container;

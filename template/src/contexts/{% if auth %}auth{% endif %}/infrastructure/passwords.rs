@@ -9,8 +9,8 @@ use argon2::{Argon2, PasswordHash, PasswordHasher as _, PasswordVerifier as _};
 use async_trait::async_trait;
 use tokio::{sync::Semaphore, task::spawn_blocking};
 
-use crate::contexts::shared::{
-    auth::application::ports::PasswordHasher, domain::errors::DomainError,
+use crate::contexts::{
+    auth::application::ports::PasswordHasher, shared::domain::errors::DomainError,
 };
 
 /// Hashing is slow and takes 19 MiB on purpose: it runs on its own threads, so it does not hold up

@@ -8,13 +8,13 @@
 use async_trait::async_trait;
 use tiberius::Row;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::domain::{
         entities::{User, UserId},
         repositories::UserRepository,
     },
-    domain::errors::DomainError,
-    infrastructure::{{ '{spans::traced, sqlserver::current_transaction}' if complete else 'sqlserver::current_transaction' }},
+    shared::domain::errors::DomainError,
+    shared::infrastructure::{{ '{spans::traced, sqlserver::current_transaction}' if complete else 'sqlserver::current_transaction' }},
 };
 
 /// The codes of a duplicate in a unique constraint and in a unique index.

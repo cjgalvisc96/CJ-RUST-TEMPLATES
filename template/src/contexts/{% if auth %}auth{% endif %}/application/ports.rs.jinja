@@ -1,13 +1,13 @@
-//! What the use cases need from the outside: hashing passwords and issuing tokens.
+//! What the use cases need from the outside: hashing passwords{{ ', tokens and permissions' if authorization else ' and issuing tokens' }}.
 
 use async_trait::async_trait;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::{
-        application::dto::{Principal, TokenPair},
-        domain::entities::User,
+        application::dto::TokenPair,
+        domain::{{ '{entities::User, roles::Role}' if authorization else 'entities::User' }},
     },
-    domain::errors::DomainError,
+    shared::{contracts::auth::Principal, domain::errors::DomainError},
 };
 
 #[async_trait]
@@ -27,3 +27,10 @@ pub trait TokenService: Send + Sync {
     /// The id of the user it belongs to; `Unauthenticated` when it is not valid.
     fn verify_refresh(&self, token: &str) -> Result<String, DomainError>;
 }
+{%- if authorization %}
+
+pub trait Authorizer: Send + Sync {
+    /// Fails with `PermissionDenied` unless the role grants the permission.
+    fn require(&self, role: Role, permission: &str) -> Result<(), DomainError>;
+}
+{%- endif %}

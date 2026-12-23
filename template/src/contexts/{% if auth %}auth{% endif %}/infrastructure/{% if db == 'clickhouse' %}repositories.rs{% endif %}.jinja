@@ -8,13 +8,13 @@ use async_trait::async_trait;
 use clickhouse::{Client, Row};
 use serde::Deserialize;
 
-use crate::contexts::shared::{
+use crate::contexts::{
     auth::domain::{
         entities::{User, UserId},
         repositories::UserRepository,
     },
-    domain::errors::DomainError,
-    infrastructure::{{ '{clickhouse::Database, spans::traced}' if complete else 'clickhouse::Database' }},
+    shared::domain::errors::DomainError,
+    shared::infrastructure::{{ '{clickhouse::Database, spans::traced}' if complete else 'clickhouse::Database' }},
 };
 
 #[derive(Row, Deserialize)]
