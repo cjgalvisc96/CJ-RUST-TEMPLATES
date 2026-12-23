@@ -123,6 +123,24 @@ async fn listing_is_paginated() {
 }
 
 #[tokio::test]
+async fn dummies_are_listed_in_the_order_they_were_created() {
+    on_api(async |api| {
+        // Quick enough for several to get the same creation time from the database.
+        let names: Vec<_> = (0..10).map(|number| format!("Widget {number}")).collect();
+        for name in &names {
+            let created = api.post(DUMMIES, &json!({"name": name})).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+        }
+        let page = api.get(&format!("{DUMMIES}?limit=10")).await;
+        let page = json_of(page, StatusCode::OK).await;
+        let items = page["items"].as_array().unwrap();
+        let listed: Vec<_> = items.iter().map(|item| &item["name"]).collect();
+        assert_eq!(listed, names.iter().collect::<Vec<_>>());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn domain_errors_become_http_errors() {
     on_api(async |api| {
         let missing = format!("{DUMMIES}/{}", DummyId::generate());
