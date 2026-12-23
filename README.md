@@ -102,12 +102,51 @@ Every project also gets migrations (PostgreSQL), an observability stack (`simple
 is on by default (`OBSERVABILITY_ENABLE=false` turns it off), and its own `README.md` and `docs/`
 describing layout, API and conventions.
 
+## What a generated project looks like
+
+Captured from a project generated with `APP=my-app` and every default (axum, PostgreSQL, Grafana),
+running locally with a few minutes of traffic.
+
+**API documentation** (served by the app)
+
+![API documentation](docs/screenshots/api-docs.png)
+
+**Project documentation site** (`task docs:serve`)
+
+![Documentation site](docs/screenshots/docs-site.png)
+
+**Service overview dashboard** — request rate, errors, latency, database operations and logs
+
+![Service overview dashboard](docs/screenshots/dashboard-service-overview.png)
+
+**Request latency per route**
+
+![Request latency dashboard](docs/screenshots/dashboard-request-latency.png)
+
+**Database operations and connection pool**
+
+![Database operations dashboard](docs/screenshots/dashboard-database.png)
+
+![Database connection pool dashboard](docs/screenshots/dashboard-db-pool.png)
+
+**A request's trace**, with its database statements
+
+![Trace of a request](docs/screenshots/trace.png)
+
+**Logs**, each linked to its trace
+
+![Logs](docs/screenshots/logs.png)
+
 ### Datadog, simulated locally
 
 With `OBSERVABILITY_ENGINE=datadog`, a generated project can be tested with no Datadog account: `DD_SIMULATE=true` in
 `.env` sends everything to a local fake Datadog intake, and `task observability:check` sends a request
 round-trip and tells whether traces, metrics and logs arrive. It records what Datadog would receive; it has
 no Datadog screens.
+
+![Checking the simulated Datadog](docs/screenshots/datadog-simulate-check.png)
+
+![What the simulated Datadog recorded](docs/screenshots/datadog-simulate-payloads.png)
 
 ## Changing the template
 
