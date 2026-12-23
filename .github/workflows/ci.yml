@@ -85,6 +85,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
+      # Two images, the caches of two builds and a database do not fit next to these.
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
       - if: matrix.container == 'podman'
         run: systemctl --user start podman.socket
       - run: >-
