@@ -1,0 +1,127 @@
+---
+name: create-app
+description: >-
+  Scaffold a new modular-monolith Rust service (axum, Actix Web or Salvo, on PostgreSQL by default) from the
+  CJ-RUST-TEMPLATES Copier template, into a new directory or a freshly created repository. Use when
+  the user asks to create, generate, scaffold or bootstrap a new app/service/project from the
+  template, e.g. `/create-app APP=my-app` or `/create-app APP=my-app FRAMEWORK=actix`.
+argument-hint: APP=<name> [FRAMEWORK=axum|actix|salvo] [RUST_VERSION=1.100.1] [GIT_REPO=github|gitlab] [DB=postgres|mongo|dynamo] [DB_NAME=<name>] [DB_MIGRATION=sqlx|atlas] [CONTAINER=docker|podman] [OWNER=local|dev|prod] [OBSERVABILITY=simple|complete] [OBSERVABILITY_ENGINE=datadog|grafana] [DEST=<dir>] [DESCRIPTION="<text>"] [SETUP=false]
+---
+
+# Skill: Create an App
+
+Scaffold a new application from the published template
+`gh:cjgalvisc96/CJ-RUST-TEMPLATES`. This skill is self-contained: it works from any directory and
+any repository, with no checkout of the template. It needs `uv` (to run Copier), `git` and
+Rust (`cargo`, from https://rustup.rs).
+
+Arguments: `$ARGUMENTS`
+
+## Arguments
+
+| Variable | Meaning |
+|----------|---------|
+| `APP` | Application name in kebab-case (`my-app`). The library crate becomes `my_app`. **Required.** |
+| `FRAMEWORK` | `axum`, `actix` or `salvo`. Default: `axum`. |
+| `RUST_VERSION` | Rust version, `1.95` or newer, as `1.x` or `1.x.y`. Default: `1.100.1`. |
+| `GIT_REPO` | `github` or `gitlab`: which CI pipeline is generated. Default: `gitlab`. |
+| `DB` | `postgres`, `mongo` or `dynamo`. Default: `postgres`. |
+| `DB_NAME` | Database name (lowercase letters, digits, underscores). Default: `APP` with underscores. Not used by DynamoDB. |
+| `DB_MIGRATION` | Migration tool for PostgreSQL: `sqlx` (hand-written up/down SQL, embedded in the binary) or `atlas` (SQL generated from a declarative schema, Atlas Community edition). Default: `sqlx`. Ignored by MongoDB and DynamoDB. |
+| `CONTAINER` | `docker` or `podman`: engine used by the local stack. Default: `docker`. |
+| `OWNER` | Environment: `local`, `dev` or `prod`. Default: `local`. |
+| `OBSERVABILITY` | `simple` (HTTP traces and metrics, one dashboard) or `complete` (adds database spans, logs, a `/metrics` endpoint and more dashboards). Default: `complete`. |
+| `OBSERVABILITY_ENGINE` | Where telemetry goes: `datadog` (collector forwards to Datadog, needs `DD_API_KEY` in `.env`) or `grafana` (local Tempo, Prometheus, Loki and Grafana). Default: `datadog`. |
+| `DEST` | Project directory. Default: see step 2. |
+| `DESCRIPTION` | One-line project description. |
+| `SETUP=false` | Only render the files (skip `cargo fetch`, `.env`, `git init` and the first commit). |
+
+## Steps
+
+### 1. Resolve the arguments
+
+- If `APP` is missing, ask the user for it. If `FRAMEWORK` is missing, use `axum`.
+- If the request was phrased in prose ("create an actix app called billing-api"), translate it
+  into the variables above.
+- `APP` must match `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`. If the user gave something else
+  (`My App`, `my_app`), propose the kebab-case form and confirm before continuing.
+
+### 2. Choose the destination
+
+If `DEST` was given, use it. Otherwise look at the current directory:
+
+- **A blank repository** — it holds nothing but `.git`, a `README*`, a `LICENSE*` and/or a
+  `.gitignore` (a fresh clone of a newly created repo): scaffold **into it** (`DEST=.`). The
+  template replaces `README.md` and `.gitignore`.
+- **Not inside a git repository**: scaffold into `./<APP>`.
+- **Inside a repository that already has content**: do not assume. Ask whether the project should
+  go in a sibling directory (`../<APP>`), a subdirectory (`./<APP>`), or elsewhere.
+
+Never write into a directory that already holds other files, and never delete anything to make
+room — report it and ask for another destination.
+
+### 3. Generate
+
+```bash
+uvx --from 'copier>=9.5,<10' copier copy --trust --defaults --overwrite \
+  -d app_name=<APP> -d framework=<FRAMEWORK> \
+  -d author_name="$(git config --get user.name)" \
+  -d author_email="$(git config --get user.email)" \
+  gh:cjgalvisc96/CJ-RUST-TEMPLATES <DEST>
+```
+
+- Add `-d rust_version=<RUST_VERSION>` when one was given (otherwise the template's default,
+  1.100.1, applies). Versions below 1.95 are rejected: the dependencies need it.
+- Add `-d git_repo=<GIT_REPO>` when one was given. `gitlab` (the default) generates
+  `.gitlab-ci.yml`; `github` generates `.github/workflows/ci.yml` instead. If the destination is
+  a clone whose `origin` remote is on GitHub and no `GIT_REPO` was given, suggest `github`.
+- Add `-d db=<DB>`, `-d db_name=<DB_NAME>`, `-d container=<CONTAINER>`, `-d owner=<OWNER>` and
+  `-d observability=<OBSERVABILITY>` when given (lowercase). Likewise
+  `-d observability_engine=<OBSERVABILITY_ENGINE>` and `-d db_migration=<DB_MIGRATION>`.
+  Only `postgres`, `mongo` and `dynamo` exist: for any other database, say so and stop.
+- Add `-d description="<DESCRIPTION>"` when one was given.
+- Prefix the command with `SETUP=false ` when the user asked for files only.
+- `--trust` is required: the template's post-render tasks format the code with rustfmt, run
+  `cargo fetch`, seed `.env`, and — only when the destination is not already inside a git
+  repository — run `git init` and create the first commit.
+
+In an existing repository nothing is committed: leave the new files for the user to review and
+commit, and do not commit or push unless asked.
+
+### 4. Verify
+
+Unless `SETUP=false` was given, confirm the project is born green:
+
+```bash
+cd <DEST> && task env:create && task check:all
+```
+
+`task env:create` installs the cargo tools the gate uses (nextest, llvm-cov, deny, machete…) into
+the user's `~/.cargo/bin`; tell the user before running it if any is missing.
+
+The integration tests run against the real database, which the gate starts in a container. If the
+container engine is unavailable, run the checks that need no database (`task check:linter
+check:deadcode check:security check:architecture test:unit`) and say that the integration tests were
+not run.
+
+This runs rustfmt, clippy, cargo-machete, cargo-deny, the tests with the coverage gate, and the
+architecture tests (it needs [Task](https://taskfile.dev/); if `task` is missing, say so instead of
+improvising the commands). If it fails, show the failing output and stop: a red gate on a freshly
+generated project is a template bug to report, not something to patch in the new project. The exception is
+`check:security`: it can fail because an advisory was published today against a dependency.
+
+### 5. Report
+
+Tell the user where the project is, whether a first commit was created or the files are waiting
+to be committed, and the next commands:
+
+```bash
+task <CONTAINER>:up      # database and API on http://localhost:8000 (docker:up or podman:up)
+task <CONTAINER>:smoke
+task docs:serve          # the project's documentation
+task                     # every task
+```
+
+Mention that `dummy` is an example bounded context to copy, rename or delete, that the project
+carries its own agent harness (`.harness/`) and `.claude/` rules and skills
+(`add-bounded-context`, `add-use-case`).

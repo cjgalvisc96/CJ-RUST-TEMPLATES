@@ -1,0 +1,219 @@
+# Questionnaire for the modular-monolith app template.
+# Driven by `task create-app APP=<name> FRAMEWORK=<framework>` or the /create-app
+# skill; running `copier copy --trust <this repo> <dest>` prompts for the same answers.
+
+_min_copier_version: "9.5.0"
+_subdirectory: template
+_templates_suffix: .jinja
+# .claude/ and CLAUDE.md are symlinks into .harness/ and must stay links.
+_preserve_symlinks: true
+
+# Post-render steps (this is why --trust is needed). They run for plain
+# `copier copy` too, so the template works from any machine without a checkout:
+#
+#   uvx copier copy --trust gh:cjgalvisc96/CJ-RUST-TEMPLATES ./my-app
+#
+# Export SETUP=false to only render the files.
+_tasks:
+  # Line wrapping depends on the application's name, so the rendered code is formatted
+  # after rendering. rustfmt comes with the toolchain that rust-toolchain.toml names.
+  - "if command -v cargo >/dev/null 2>&1; then cargo fmt; else echo 'cargo not found: run cargo fmt once Rust is installed.' >&2; fi"
+  # First-time bootstrap: resolve and download the dependencies, and a local .env.
+  - command: >-
+      if [ "${SETUP:-true}" != false ]; then
+      cargo fetch --quiet && { [ -f .env ] || cp .env.example .env; };
+      fi
+    when: "{{ _copier_operation == 'copy' }}"
+  # A first commit, so the scaffold is a clean baseline to build on. Only when the destination
+  # is not already inside a git repository: an existing repository (e.g. a fresh clone) is
+  # left for its owner to commit.
+  - command: >-
+      if [ "${SETUP:-true}" != false ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
+      git init --quiet --initial-branch=main && git add --all &&
+      { git commit --quiet --message "chore: scaffold {{ app_name }} from the {{ framework }} template"
+      || echo "First commit skipped: configure git user.name/user.email, then commit." >&2; };
+      fi
+    when: "{{ _copier_operation == 'copy' }}"
+
+_message_after_copy: |
+  Project "{{ app_name }}" ({{ framework_title }}) generated in {{ _copier_conf.dst_path }}
+
+app_name:
+  type: str
+  help: Application name (kebab-case — used for the package, containers and binaries)
+  placeholder: my-app
+  validator: >-
+    {% if not (app_name | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')) %}
+    Use lowercase letters, digits and single dashes; start with a letter (e.g. my-app).
+    {% endif %}
+
+framework:
+  type: str
+  help: Web framework for the presentation layer
+  choices:
+    axum: axum
+    Actix Web: actix
+    Salvo: salvo
+  default: axum
+
+module_name:
+  type: str
+  help: Rust library crate name
+  default: "{{ app_name | replace('-', '_') }}"
+  validator: >-
+    {% if not (module_name | regex_search('^[a-z][a-z0-9_]*$')) %}
+    Must be a valid lowercase Rust identifier.
+    {% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'chrono', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn'] %}
+    "{{ module_name }}" is a Rust keyword or a crate this project depends on — pick another name.
+    {% endif %}
+
+db:
+  type: str
+  help: Database
+  choices:
+    PostgreSQL: postgres
+    MongoDB: mongo
+    Amazon DynamoDB: dynamo
+  default: postgres
+
+db_name:
+  type: str
+  help: Database name (not used by DynamoDB)
+  default: "{{ module_name }}"
+  validator: >-
+    {% if not (db_name | regex_search('^[a-z][a-z0-9_]*$')) %}
+    Use lowercase letters, digits and underscores, starting with a letter (e.g. billing).
+    {% endif %}
+
+db_migration:
+  type: str
+  help: >-
+    Migration tool for PostgreSQL — sqlx: hand-written up/down SQL files, embedded in the binary;
+    atlas: versioned SQL files generated from a declarative schema (Community edition)
+  choices:
+    sqlx: sqlx
+    Atlas: atlas
+  default: sqlx
+
+container:
+  type: str
+  help: Container engine used by the local stack
+  choices:
+    Docker: docker
+    Podman: podman
+  default: docker
+
+owner:
+  type: str
+  help: Environment the generated .env describes (OWNER)
+  choices:
+    Local: local
+    Development: dev
+    Production: prod
+  default: local
+
+observability:
+  type: str
+  help: >-
+    Observability setup — simple: HTTP traces and metrics with one dashboard;
+    complete: adds database spans, logs, a /metrics endpoint and more dashboards
+  choices:
+    Simple: simple
+    Complete: complete
+  default: complete
+
+observability_engine:
+  type: str
+  help: >-
+    Where telemetry goes — datadog: the collector forwards to Datadog (needs an API key);
+    grafana: a local Tempo, Prometheus, Loki and Grafana stack
+  choices:
+    Datadog: datadog
+    Grafana: grafana
+  default: datadog
+
+rust_version:
+  type: str
+  help: Rust version (1.95 or newer), e.g. 1.100 or 1.100.1
+  default: "1.100.1"
+  validator: >-
+    {% if not (rust_version | regex_search('^1\\.(9[5-9]|[1-9][0-9][0-9])(\\.[0-9]+)?$')) %}
+    Use a 1.x or 1.x.y version, 1.95 or newer.
+    {% endif %}
+
+git_repo:
+  type: str
+  help: Git hosting platform (decides which CI pipeline is generated)
+  choices:
+    GitHub (Actions): github
+    GitLab (CI/CD): gitlab
+  default: gitlab
+
+description:
+  type: str
+  help: One-line project description
+  default: "{{ app_name }} - a modular-monolith service"
+
+author_name:
+  type: str
+  help: Author name
+  default: ""
+
+author_email:
+  type: str
+  help: Author email
+  default: ""
+
+# --- computed values (never asked, never stored) ---
+rust_minor:
+  type: str
+  when: false
+  default: "{{ rust_version.split('.')[:2] | join('.') }}"
+
+db_title:
+  type: str
+  when: false
+  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB', 'dynamo': 'DynamoDB'}[db] }}"
+
+db_port:
+  type: str
+  when: false
+  default: "{{ {'postgres': '5432', 'mongo': '27017', 'dynamo': '8000'}[db] }}"
+
+# How the schema reaches the database: sqlx migrations or versioned SQL applied by Atlas
+# (PostgreSQL, chosen with db_migration), a table-creation binary, or nothing at all.
+migrations:
+  type: str
+  when: false
+  default: "{{ {'postgres': db_migration, 'mongo': 'none', 'dynamo': 'init'}[db] }}"
+
+# Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
+obs_stack:
+  type: str
+  when: false
+  default: "{{ 'datadog' if observability_engine == 'datadog' else observability }}"
+
+compose_file:
+  type: str
+  when: false
+  default: "{{ 'compose.yml' if container == 'podman' else 'docker-compose.yml' }}"
+
+container_file:
+  type: str
+  when: false
+  default: "{{ 'Containerfile' if container == 'podman' else 'Dockerfile' }}"
+
+repository_struct:
+  type: str
+  when: false
+  default: "{{ {'postgres': 'PostgresDummyRepository', 'mongo': 'MongoDummyRepository', 'dynamo': 'DynamoDummyRepository'}[db] }}"
+
+ci_file:
+  type: str
+  when: false
+  default: "{{ {'github': '.github/workflows/ci.yml', 'gitlab': '.gitlab-ci.yml'}[git_repo] }}"
+
+framework_title:
+  type: str
+  when: false
+  default: "{{ {'axum': 'axum', 'actix': 'Actix Web', 'salvo': 'Salvo'}[framework] }}"

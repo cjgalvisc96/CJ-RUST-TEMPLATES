@@ -1,0 +1,28 @@
+//! Wires the shared kernel.
+
+use std::sync::Arc;
+
+use crate::contexts::shared::{
+    domain::events::EventPublisher,
+    infrastructure::{
+        database::{Database, UnitOfWork},
+        event_bus::InMemoryEventPublisher,
+    },
+};
+
+pub struct SharedContainer {
+    pub database: Database,
+    pub unit_of_work: UnitOfWork,
+    pub event_publisher: Arc<dyn EventPublisher>,
+}
+
+impl SharedContainer {
+    #[must_use]
+    pub fn new(database: Database) -> Self {
+        Self {
+            unit_of_work: {{ 'UnitOfWork::new(&database)' if db == 'postgres' else 'UnitOfWork' }},
+            event_publisher: Arc::new(InMemoryEventPublisher::default()),
+            database,
+        }
+    }
+}

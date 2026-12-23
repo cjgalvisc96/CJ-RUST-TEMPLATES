@@ -1,0 +1,77 @@
+# {{ app_name }}
+
+{{ description }}
+
+A **modular monolith** on **{{ framework_title }}** and **{{ db_title }}**: bounded contexts, each
+layered as domain → application → infrastructure.
+
+## Quick start
+
+```bash
+task env:create          # cargo tools and dependencies, .env from .env.example
+task {{ container }}:up           # {{ db_title }} and the API on http://localhost:8000
+task {{ container }}:smoke        # /health + a dummies round-trip against the running stack
+
+task check:all           # rustfmt, clippy, cargo-machete, cargo-deny, tests + coverage, architecture
+task                     # every available task
+```
+
+Requirements: [Rust](https://rustup.rs) (the version in `rust-toolchain.toml` installs itself),
+[Task](https://taskfile.dev/) and {{ 'Podman (with a compose provider)' if container == 'podman' else 'Docker' }}. Only the documentation
+site also needs [uv](https://docs.astral.sh/uv/).
+
+## API
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET` | `/health` | Liveness + database check (`503` when degraded) |
+| `POST` | `/api/v1/dummies` | Create a dummy |
+| `GET` | `/api/v1/dummies?limit=&offset=` | List dummies (paginated) |
+| `GET` | `/api/v1/dummies/{id}` | Get one dummy |
+| `PATCH` | `/api/v1/dummies/{id}` | Update a dummy |
+| `DELETE` | `/api/v1/dummies/{id}` | Soft-delete a dummy |
+
+
+Interactive docs: <http://localhost:8000/docs/>. OpenAPI document: `/openapi.json`.
+
+`dummy` is an **example** bounded context: a complete vertical slice to copy, rename or delete
+once your own domain exists.
+
+## Layout
+
+```
+src/
+├── main.rs                # the API binary; bin/ holds the one-shot jobs
+├── platform/              # settings, logging, telemetry, the root container
+├── contexts/
+│   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
+│   └── dummy/             # example bounded context
+│       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)
+│       ├── application/       # dto.rs, commands.rs, queries.rs — one struct per use case
+│       ├── infrastructure/    # the {{ db_title }} repositories
+│       └── container.rs       # binds each port to its adapter
+└── presentation/api/      # {{ framework_title }}: the only place the web framework is used
+tests/                     # unit (fakes) · integration ({{ db_title }} + real HTTP) · architecture
+docs/                      # the documentation site (task docs:serve)
+observability/             # {{ 'OpenTelemetry Collector forwarding to Datadog' if observability_engine == 'datadog' else 'local OpenTelemetry Collector, Tempo, ' ~ ('Loki, ' if observability == 'complete' else '') ~ 'Prometheus, Grafana' }}
+```
+
+## Documentation
+
+`task docs:serve` serves the full documentation on <http://127.0.0.1:8001>:
+architecture and its rules, development workflow, and operations (containers, database,
+configuration, observability).
+
+Observability is on by default: `task {{ container }}:up` also starts the stack that receives {{ 'traces, metrics and logs' if observability == 'complete' else 'traces and metrics' }}
+{%- if observability_engine == 'datadog' %} — a local simulated Datadog until you set `DD_API_KEY` and `DD_SIMULATE=false`
+{%- else %} and shows them in Grafana
+{%- endif %}. `OBSERVABILITY_ENABLE=false` turns it off.
+
+
+## AI-assisted development
+
+- `AGENTS.md` — the entry point AI tools read; it points into `.harness/`.
+- `.harness/` — everything an agent needs, for any model: role charters (start at
+  `.harness/README.md`), `rules/` (architecture, coding style, testing), `skills/` (adding a
+  bounded context or a use case) and `commands/` (the quality gate).
+- `.claude/` and `CLAUDE.md` — only symlinks into `.harness/`, so Claude Code finds the same files.

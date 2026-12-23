@@ -1,0 +1,19 @@
+//! The HTTP API on {{ framework_title }}.
+//!
+//! `app`, `error_handlers`, `extract`, `observe` and the routes are the only modules that know
+//! the web framework; the rest is plain Rust.
+
+pub mod app;
+pub mod docs;
+mod error_handlers;
+pub mod errors;
+mod extract;
+pub mod health;
+{%- if observability == 'complete' %}
+pub mod metrics;
+{%- endif %}
+mod observe;
+pub mod pagination;
+pub mod telemetry;
+pub mod v1;
+pub mod validation;

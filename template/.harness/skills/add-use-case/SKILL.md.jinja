@@ -1,0 +1,75 @@
+---
+name: add-use-case
+description: >-
+  Add a command (write) or query (read) use case to an existing bounded context, with its input
+  and output structs, injected ports, wiring, an API route, and
+  tests.
+---
+
+# Skill: Add a Use Case
+
+Use this to add behaviour to an **existing** context. A use case lives in the context's
+`application/`, depends only on its `domain/`, and is exposed through the API. Follow
+`.harness/rules/architecture.md` and `.harness/rules/coding-style.md`. The `dummy` context is the
+reference.
+
+## Command or query?
+
+- **Command** (`application/commands.rs`) — a **write**: it changes state (e.g.
+  `CreateDummyCommand`).
+- **Query** (`application/queries.rs`) — a **read**: it returns data and changes nothing (e.g.
+  `ListDummiesQuery`). A list query returns a `Page<T>`
+  (`contexts/shared/application/pagination.rs`); the route serializes it with
+  `PageResponse::from_page(...)`.
+
+## Steps
+
+### 1. Domain first, if the rules change
+
+If the use case changes state the aggregate should own, add the behaviour (and its invariants) to
+the entity in `domain/entities.rs`, returning an error from `domain/errors.rs`. If it needs
+new persistence, add the method to the port in `domain/repositories.rs` and implement it in
+`infrastructure/repositories.rs`.
+
+### 2. Write the use case
+
+Add the input/output structs it needs to `application/dto.rs`, then one struct with a single `execute`,
+its ports injected through `new`, and no database or web-framework concerns:
+
+```rust
+pub struct ArchiveDummyCommand {
+    repository: Arc<dyn DummyRepository>,
+}
+
+impl ArchiveDummyCommand {
+    pub fn new(repository: Arc<dyn DummyRepository>) -> Self {
+        Self { repository }
+    }
+
+    pub async fn execute(&self, dummy_id: &str) -> Result<DummyOutput, DomainError> { … }
+}
+```
+
+### 3. Wire it
+
+Add it as a field of the context's container (`container.rs`).
+
+### 4. Expose it
+
+Add a route in `presentation/api/v1/<context>/routes.rs`: take the use case from the
+container, run it in the Unit of Work, and map input/output through `serializers.rs`. Describe it with
+`#[utoipa::path]` and list it in `presentation/api/docs.rs`. A new variant of `DomainError` gets its HTTP
+status in `presentation/api/errors.rs`.
+
+### 5. Tests
+
+- **Unit** (`tests/unit/`) — the use case against the in-memory fakes: happy path, edge
+  cases, errors.
+- **Integration** (`tests/integration/`) — the new route over real HTTP, and any new repository
+  method.
+
+## Verify
+
+```bash
+task check:all
+```

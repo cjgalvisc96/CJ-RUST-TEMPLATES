@@ -1,0 +1,243 @@
+//! The layer boundaries, checked on the source: what each module may refer to.
+//!
+//! Everything is forbidden unless a rule below allows it, so a new context is covered
+//! without touching this file. Paths inside macro calls are not seen.
+
+use std::{collections::BTreeSet, fs, path::Path};
+
+use syn::visit::{self, Visit};
+
+/// The crates of the web layer and of persistence.
+const WEB: &[&str] = &["{{ {'axum': 'axum", "tower_http', 'actix': 'actix_cors", "actix_web', 'salvo': 'salvo'}[framework] }}", "utoipa", "utoipa_swagger_ui", "validator"];
+const PERSISTENCE: &[&str] = &["{{ {'postgres': 'sqlx', 'mongo': 'mongodb', 'dynamo': 'aws_config", "aws_sdk_dynamodb'}[db] }}"];
+/// The only crates business code may use.
+const DOMAIN: &[&str] = &["async_trait", "jiff", "thiserror", "uuid"];
+const APPLICATION: &[&str] = &["async_trait", "jiff", "thiserror", "tracing", "uuid"];
+
+enum Crates {
+    Only(&'static [&'static str]),
+    AllBut(&'static [&'static [&'static str]]),
+}
+
+/// What a module may refer to: prefixes of this crate's modules, and external crates.
+struct Rule {
+    modules: Vec<String>,
+    crates: Crates,
+}
+
+/// The rule for a module such as `contexts::dummy::domain::entities`.
+fn rule_for(module: &str) -> Rule {
+    let rule = |modules: &[&str], crates| Rule {
+        modules: modules.iter().map(|&module| module.to_owned()).collect(),
+        crates,
+    };
+    let parts: Vec<&str> = module.split("::").collect();
+    let own = |layer: &str| format!("contexts::{}::{layer}", parts[1]);
+    match parts.as_slice() {
+        ["contexts", "shared", "contracts", ..] => rule(
+            &["contexts::shared::contracts", "contexts::shared::domain"],
+            Crates::Only(DOMAIN),
+        ),
+        ["contexts", _, "domain", ..] => rule(
+            &[&own("domain"), "contexts::shared::domain"],
+            Crates::Only(DOMAIN),
+        ),
+        ["contexts", _, "application", ..] => rule(
+            &[
+                &own("application"),
+                &own("domain"),
+                "contexts::shared::application",
+                "contexts::shared::contracts",
+                "contexts::shared::domain",
+            ],
+            Crates::Only(APPLICATION),
+        ),
+        ["contexts", _, "infrastructure", ..] => rule(
+            &[
+                &own("infrastructure"),
+                &own("application"),
+                &own("domain"),
+                "contexts::shared",
+            ],
+            Crates::AllBut(&[WEB]),
+        ),
+        // The composition root of a context crosses its layers, and only its own.
+        ["contexts", _, "container"] => rule(
+            &[&format!("contexts::{}", parts[1]), "contexts::shared"],
+            Crates::AllBut(&[WEB]),
+        ),
+        ["platform", ..] => rule(&["contexts", "platform"], Crates::AllBut(&[WEB])),
+        ["presentation", ..] => {
+            let mut rule = rule(
+                &[
+                    "contexts::shared::application",
+                    "contexts::shared::domain::errors",
+                    "platform",
+                    "presentation",
+                ],
+                Crates::AllBut(&[PERSISTENCE]),
+            );
+            rule.modules.extend(contexts().map(|name| format!("contexts::{name}::application")));
+            rule
+        }
+        _ => rule(&[], Crates::Only(&[])),
+    }
+}
+
+fn contexts() -> impl Iterator<Item = String> {
+    fs::read_dir("src/contexts")
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().into_string().unwrap())
+}
+
+/// Every path a file mentions, absolute: `crate::contexts::…` or `sqlx::…`.
+struct Paths {
+    module: Vec<String>,
+    found: BTreeSet<Vec<String>>,
+}
+
+impl Paths {
+    fn add(&mut self, path: Vec<String>) {
+        let climbs = path.iter().take_while(|part| *part == "super").count();
+        let absolute = if climbs > 0 || path[0] == "self" {
+            let kept = self.module.len() - climbs;
+            let rest = path.iter().skip(climbs.max(1)).cloned();
+            let mut absolute = vec!["crate".to_owned()];
+            absolute.extend(self.module[..kept].iter().cloned().chain(rest));
+            absolute
+        } else {
+            path
+        };
+        self.found.insert(absolute);
+    }
+
+    fn add_use(&mut self, prefix: &[String], tree: &syn::UseTree) {
+        let with = |name: &syn::Ident| [prefix, &[name.to_string()]].concat();
+        match tree {
+            syn::UseTree::Path(path) => self.add_use(&with(&path.ident), &path.tree),
+            syn::UseTree::Name(name) => self.add(with(&name.ident)),
+            syn::UseTree::Rename(rename) => self.add(with(&rename.ident)),
+            syn::UseTree::Glob(_) => self.add(prefix.to_vec()),
+            syn::UseTree::Group(group) => {
+                for tree in &group.items {
+                    self.add_use(prefix, tree);
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Paths {
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        self.add_use(&[], &item.tree);
+    }
+
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        let segments = path.segments.iter();
+        self.add(segments.map(|segment| segment.ident.to_string()).collect());
+        visit::visit_path(self, path);
+    }
+}
+
+/// The names `Cargo.toml` depends on, as they are written in code.
+fn dependencies() -> BTreeSet<String> {
+    let manifest = fs::read_to_string("Cargo.toml").unwrap();
+    let section = manifest.split("\n[dependencies]\n").nth(1).unwrap();
+    let section = section.split("\n[").next().unwrap();
+    section
+        .lines()
+        .filter_map(|line| line.split_once(" = "))
+        .map(|(name, _)| name.replace('-', "_"))
+        .collect()
+}
+
+/// What `source`, the code of `module`, refers to and must not.
+fn violations(module: &str, source: &str) -> Vec<String> {
+    let rule = rule_for(module);
+    let dependencies = dependencies();
+    let mut paths = Paths {
+        module: module.split("::").map(str::to_owned).collect(),
+        found: BTreeSet::new(),
+    };
+    paths.visit_file(&syn::parse_file(source).unwrap());
+    let is_allowed = |path: &Vec<String>| {
+        let name = path[0].as_str();
+        if name == "crate" {
+            let target = path[1..].join("::");
+            return rule.modules.iter().any(|allowed| {
+                target == *allowed || target.starts_with(&format!("{allowed}::"))
+            });
+        }
+        // Anything else that is not a dependency is a local name, or the standard library.
+        !dependencies.contains(name)
+            || match rule.crates {
+                Crates::Only(allowed) => allowed.contains(&name),
+                Crates::AllBut(forbidden) => !forbidden.iter().any(|group| group.contains(&name)),
+            }
+    };
+    let found = paths.found.iter().filter(|path| !is_allowed(path));
+    found
+        .map(|path| format!("{module} must not use {}", path.join("::")))
+        .collect()
+}
+
+fn check_directory(directory: &Path, offenders: &mut Vec<String>) {
+    for entry in fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            check_directory(&path, offenders);
+            continue;
+        }
+        let relative = path.strip_prefix("src").unwrap().with_extension("");
+        let mut module: Vec<_> = relative.iter().map(|part| part.to_str().unwrap()).collect();
+        // The binaries and the crate root wire everything: they have no rule.
+        if module.len() == 1 || module[0] == "bin" {
+            continue;
+        }
+        module.retain(|part| *part != "mod");
+        offenders.extend(violations(
+            &module.join("::"),
+            &fs::read_to_string(&path).unwrap(),
+        ));
+    }
+}
+
+#[test]
+fn every_module_respects_the_boundaries() {
+    let mut offenders = Vec::new();
+    check_directory(Path::new("src"), &mut offenders);
+    assert!(offenders.is_empty(), "\n{}\n", offenders.join("\n"));
+}
+
+#[test]
+fn a_broken_boundary_is_noticed() {
+    let broken = [
+        // An outer layer, through every way to write a path.
+        ("contexts::dummy::domain::entities", "use crate::contexts::dummy::application::dto;"),
+        ("contexts::dummy::domain::entities", "use super::super::{infrastructure::repositories};"),
+        ("contexts::dummy::application::dto", "fn f() { crate::platform::config::load() }"),
+        // Another context, except through its contract.
+        ("contexts::other::application::commands", "use crate::contexts::dummy::domain::entities::Dummy;"),
+        ("contexts::shared::domain::entities", "use crate::contexts::dummy::domain::entities::Dummy;"),
+        // A technology in the wrong layer.
+        ("contexts::dummy::domain::entities", "use {serde::Serialize, std::fmt};"),
+        ("contexts::dummy::infrastructure::repositories", "use utoipa::ToSchema;"),
+        ("presentation::api::app", "fn f() -> {{ {'postgres': 'sqlx', 'mongo': 'mongodb', 'dynamo': 'aws_config'}[db] }}::Error { todo!() }"),
+        ("presentation::api::app", "use crate::contexts::dummy::infrastructure::repositories;"),
+        ("presentation::api::app", "use crate::contexts::dummy::domain::entities::Dummy;"),
+        // Code outside the known layers.
+        ("contexts::dummy::helpers", "use crate::contexts::shared::domain::errors;"),
+    ];
+    for (module, source) in broken {
+        assert_eq!(violations(module, source).len(), 1, "{module}: {source}");
+    }
+}
+
+#[test]
+fn contexts_may_talk_through_contracts() {
+    let source = "use crate::contexts::shared::contracts::dummy::DummyService;";
+    let found = violations("contexts::other::application::commands", source);
+    assert!(found.is_empty(), "{found:?}");
+}

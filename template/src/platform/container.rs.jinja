@@ -1,0 +1,72 @@
+//! `ApplicationContainer` — the composition root.
+
+{% if db == 'dynamo' -%}
+use crate::contexts::{
+    dummy::{container::DummyContainer, infrastructure::repositories::DUMMIES_TABLE},
+    shared::{
+        container::SharedContainer, domain::errors::DomainError, infrastructure::database::Database,
+    },
+};
+{%- else -%}
+use crate::contexts::{
+    dummy::container::DummyContainer,
+    shared::{container::SharedContainer, infrastructure::database::Database},
+};
+{%- endif %}
+use crate::platform::config::Settings;
+
+pub struct ApplicationContainer {
+    pub settings: Settings,
+    pub shared: SharedContainer,
+    pub dummy: DummyContainer,
+}
+
+impl ApplicationContainer {
+{%- if db == 'postgres' %}
+    /// Opens no connection yet, but needs a Tokio runtime for the pool's upkeep.
+    #[must_use]
+    pub fn new(settings: Settings) -> Self {
+        let database = Database::new(
+            settings.database_options(),
+            settings.db_pool_max_connections,
+        );
+        Self::with_database(settings, database)
+    }
+{%- elif db == 'mongo' %}
+    /// Opens no connection yet, but needs a Tokio runtime for the client's upkeep.
+    pub fn new(settings: Settings) -> anyhow::Result<Self> {
+        let database = Database::new(settings.database_options(), &settings.db_name)?;
+        Ok(Self::with_database(settings, database))
+    }
+{%- else %}
+    pub async fn new(settings: Settings) -> Self {
+        let database = Database::new(
+            settings.aws_region.clone(),
+            &settings.dynamodb_endpoint_url,
+            &settings.dynamodb_table_prefix,
+        )
+        .await;
+        Self::with_database(settings, database)
+    }
+
+    /// Create the missing tables of every context — the counterpart of a schema migration.
+    pub async fn ensure_tables(&self) -> Result<(), DomainError> {
+        self.shared.database.ensure_tables(&[DUMMIES_TABLE]).await
+    }
+{%- endif %}
+
+    fn with_database(settings: Settings, database: Database) -> Self {
+        let shared = SharedContainer::new(database);
+        Self {
+            dummy: DummyContainer::new(&shared),
+            shared,
+            settings,
+        }
+    }
+{%- if db != 'dynamo' %}
+
+    pub async fn close(&self) {
+        self.shared.database.close().await;
+    }
+{%- endif %}
+}

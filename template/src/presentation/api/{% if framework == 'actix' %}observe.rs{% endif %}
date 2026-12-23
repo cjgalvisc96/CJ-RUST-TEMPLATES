@@ -1,0 +1,35 @@
+use actix_web::{
+    Error,
+    body::MessageBody,
+    dev::{ServiceRequest, ServiceResponse},
+    middleware::Next,
+};
+use tracing::Instrument;
+
+use crate::presentation::api::telemetry::RequestObservation;
+
+/// Middleware: trace and measure the request (`telemetry.rs`).
+pub(super) async fn observe(
+    request: ServiceRequest,
+    next: Next<impl MessageBody>,
+) -> Result<ServiceResponse<impl MessageBody>, Error> {
+    let headers = request.headers();
+    let observation =
+        RequestObservation::start(request.method().as_str(), request.path(), |name| {
+            headers.get(name)?.to_str().ok()
+        });
+    let Some(observation) = observation else {
+        return next.call(request).await;
+    };
+    let result = next.call(request).instrument(observation.span()).await;
+    match &result {
+        Ok(response) => observation.finish(
+            response.request().match_pattern().as_deref(),
+            response.status().as_u16(),
+        ),
+        Err(error) => {
+            observation.finish(None, error.as_response_error().status_code().as_u16());
+        }
+    }
+    result
+}

@@ -1,0 +1,127 @@
+//! PostgreSQL persistence (sqlx): the connection pool and the Unit of Work.
+
+use std::{sync::Arc, time::Duration};
+
+use sqlx::{
+    PgPool, Postgres, Transaction,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use tokio::sync::{Mutex, OwnedMutexGuard};
+{%- if observability == 'complete' %}
+use tracing::{Instrument, field::Empty, info_span};
+{%- endif %}
+
+use crate::contexts::shared::domain::errors::DomainError;
+{% if migrations == 'sqlx' %}
+/// The versioned SQL files of `migrations/`, embedded in the binary.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+{% endif %}
+/// Fail fast when the database is down or the pool is exhausted, instead of piling up requests.
+const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
+
+impl From<sqlx::Error> for DomainError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::unexpected(error)
+    }
+}
+
+#[derive(Clone)]
+pub struct Database {
+    pool: PgPool,
+}
+
+impl Database {
+    /// Connections open on demand, so this succeeds even while the database is down.
+    #[must_use]
+    pub fn new(options: PgConnectOptions, max_connections: u32) -> Self {
+        let pool = PgPoolOptions::new()
+            .max_connections(max_connections)
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .connect_lazy_with(options);
+        Self { pool }
+    }
+
+    #[must_use]
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub async fn ping(&self) -> Result<(), DomainError> {
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+}
+
+type SharedTransaction = Arc<Mutex<Transaction<'static, Postgres>>>;
+
+tokio::task_local! {
+    static TRANSACTION: SharedTransaction;
+}
+
+/// The transaction of the Unit of Work in progress — what repositories run their statements on.
+pub async fn current_transaction()
+-> Result<OwnedMutexGuard<Transaction<'static, Postgres>>, DomainError> {
+    let transaction = TRANSACTION
+        .try_with(Arc::clone)
+        .map_err(|_| DomainError::unexpected("no transaction: run this in UnitOfWork::run"))?;
+    Ok(transaction.lock_owned().await)
+}
+
+/// One transaction per operation: commits on success, rolls back on error.
+///
+/// An operation dropped half-way (a client that hung up, a panic) is rolled back too.
+#[derive(Clone)]
+pub struct UnitOfWork {
+    pool: PgPool,
+}
+
+impl UnitOfWork {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            pool: database.pool.clone(),
+        }
+    }
+
+    pub async fn run<T>(
+        &self,
+        operation: impl Future<Output = Result<T, DomainError>>,
+    ) -> Result<T, DomainError> {
+        let transaction = Arc::new(Mutex::new(self.pool.begin().await?));
+        let output = TRANSACTION
+            .scope(Arc::clone(&transaction), operation)
+            .await?;
+        Arc::into_inner(transaction)
+            .ok_or_else(|| DomainError::unexpected("the transaction outlived its unit of work"))?
+            .into_inner()
+            .commit()
+            .await?;
+        Ok(output)
+    }
+}
+{%- if observability == 'complete' %}
+
+/// Run a statement in its own client span, inside the request's trace.
+pub async fn traced<T>(
+    operation: &'static str,
+    statement: impl Future<Output = Result<T, sqlx::Error>>,
+) -> Result<T, sqlx::Error> {
+    let span = info_span!(
+        "database",
+        otel.name = operation,
+        otel.kind = "client",
+        otel.status_code = Empty,
+        db.system.name = "postgresql",
+        db.operation.name = operation,
+    );
+    let result = statement.instrument(span.clone()).await;
+    if result.is_err() {
+        span.record("otel.status_code", "ERROR");
+    }
+    result
+}
+{%- endif %}

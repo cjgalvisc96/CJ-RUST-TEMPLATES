@@ -1,0 +1,113 @@
+//! The Actix Web application: every route and middleware.
+
+use std::{io, net::TcpListener, sync::Arc};
+
+use actix_cors::Cors;
+use actix_web::{
+    App, HttpResponse, HttpServer, Responder,
+    http::{StatusCode, header::LOCATION},
+    middleware::from_fn,
+    web,
+};
+use serde_json::json;
+use utoipa::OpenApi;
+
+use crate::{
+    platform::{config::Settings, container::ApplicationContainer},
+    presentation::api::{
+        docs::{ApiDoc, DOCS_PATH, OPENAPI_PATH, swagger_file},
+        health::{Health, check_health},
+{%- if observability == 'complete' %}
+        metrics,
+{%- endif %}
+        observe::observe,
+        v1,
+    },
+};
+
+/// Shared by every handler.
+pub(super) type AppState = web::Data<ApplicationContainer>;
+
+/// Serve the API until `shutdown` resolves, then finish the requests in flight.
+pub async fn serve(
+    listener: TcpListener,
+    container: Arc<ApplicationContainer>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let state = AppState::from(container);
+    HttpServer::new(move || {
+        App::new()
+            .app_data(state.clone())
+            .wrap(cors(&state.settings))
+            // Outermost, so it sees the final status of every request.
+            .wrap(from_fn(observe))
+            .configure(routes)
+    })
+    .listen(listener)?
+    .shutdown_signal(shutdown)
+    .run()
+    .await
+}
+
+fn routes(app: &mut web::ServiceConfig) {
+    app.route("/", web::get().to(root))
+        .route("/health", web::get().to(health))
+{%- if observability == 'complete' %}
+        .route(
+            metrics::METRICS_PATH,
+            web::get().to(|| async {
+                HttpResponse::Ok()
+                    .content_type(metrics::CONTENT_TYPE)
+                    .body(metrics::render())
+            }),
+        )
+{%- endif %}
+        .route(
+            OPENAPI_PATH,
+            web::get().to(|| async { web::Json(ApiDoc::openapi()) }),
+        )
+        .route(
+            "/docs",
+            web::get().to(|| async {
+                HttpResponse::PermanentRedirect()
+                    .insert_header((LOCATION, DOCS_PATH))
+                    .finish()
+            }),
+        )
+        .route("/docs/{file:.*}", web::get().to(swagger))
+        .service(web::scope("/api/v1/dummies").configure(v1::dummy::routes::configure));
+}
+
+fn cors(settings: &Settings) -> Cors {
+    let cors = Cors::default().allow_any_method().allow_any_header();
+    settings
+        .cors_origins()
+        .fold(cors, |cors, origin| match origin {
+            "*" => cors.allow_any_origin().send_wildcard(),
+            origin => cors.allowed_origin(origin),
+        })
+}
+
+async fn root(container: AppState) -> impl Responder {
+    web::Json(json!({"service": container.settings.app_name, "docs": DOCS_PATH}))
+}
+
+/// Liveness and database check
+#[utoipa::path(get, path = "/health", tag = "meta", responses(
+    (status = 200, body = Health),
+    (status = 503, body = Health, description = "A dependency is down"),
+))]
+pub(super) async fn health(container: AppState) -> HttpResponse {
+    let (status, body) = check_health(&container).await;
+    HttpResponse::build(StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE))
+        .json(body)
+}
+
+async fn swagger(file: web::Path<String>) -> HttpResponse {
+    match swagger_file(&file) {
+        Some((content_type, contents)) => {
+            HttpResponse::Ok().content_type(content_type).body(contents)
+        }
+        None => HttpResponse::NotFound().finish(),
+    }
+}

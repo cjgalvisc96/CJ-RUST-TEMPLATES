@@ -1,0 +1,41 @@
+//! Prometheus scrape endpoint (`/metrics`), for platforms that pull metrics.
+
+use std::sync::LazyLock;
+
+use prometheus::{HistogramVec, IntCounterVec, TextEncoder};
+
+pub const METRICS_PATH: &str = "/metrics";
+pub const CONTENT_TYPE: &str = prometheus::TEXT_FORMAT;
+
+static REQUESTS: LazyLock<IntCounterVec> = LazyLock::new(|| {
+    prometheus::register_int_counter_vec!(
+        "http_requests_total",
+        "Total HTTP requests",
+        &["method", "status"]
+    )
+    .expect("the metric is valid and registered once")
+});
+
+static LATENCY: LazyLock<HistogramVec> = LazyLock::new(|| {
+    prometheus::register_histogram_vec!(
+        "http_request_duration_seconds",
+        "HTTP request latency (seconds)",
+        &["method"]
+    )
+    .expect("the metric is valid and registered once")
+});
+
+pub(super) fn count_request(method: &str, status: u16, seconds: f64) {
+    REQUESTS
+        .with_label_values(&[method, &status.to_string()])
+        .inc();
+    LATENCY.with_label_values(&[method]).observe(seconds);
+}
+
+/// Every metric, in the Prometheus text format.
+#[must_use]
+pub fn render() -> String {
+    TextEncoder::new()
+        .encode_to_string(&prometheus::gather())
+        .unwrap_or_default()
+}

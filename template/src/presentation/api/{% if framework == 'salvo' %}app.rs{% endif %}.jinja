@@ -1,0 +1,146 @@
+//! The Salvo application: every route and middleware.
+
+use std::{io, net::TcpListener, sync::Arc};
+
+use salvo::{
+    affix_state,
+    catch_panic::CatchPanic,
+    conn::tcp::TcpAcceptor,
+    cors::{AllowOrigin, Any, Cors, CorsHandler},
+    http::{HeaderValue, header::CONTENT_TYPE},
+    prelude::*,
+};
+use serde_json::{Value, json};
+use utoipa::OpenApi;
+
+use crate::{
+    contexts::shared::domain::errors::DomainError,
+    platform::{config::Settings, container::ApplicationContainer},
+    presentation::api::{
+        docs::{ApiDoc, DOCS_PATH, OPENAPI_PATH, swagger_file},
+        error_handlers::ApiError,
+        health::{Health, check_health},
+{%- if observability == 'complete' %}
+        metrics,
+{%- endif %}
+        observe::Observe,
+        v1,
+    },
+};
+
+/// Serve the API until `shutdown` resolves, then finish the requests in flight.
+pub async fn serve(
+    listener: TcpListener,
+    container: Arc<ApplicationContainer>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let server = Server::new(TcpAcceptor::try_from(listener)?);
+    let handle = server.handle();
+    tokio::spawn(async move {
+        shutdown.await;
+        handle.stop_graceful(None);
+    });
+    server.try_serve(service(container)).await
+}
+
+fn service(container: Arc<ApplicationContainer>) -> Service {
+    let cors = cors(&container.settings);
+    let router = Router::new()
+        .hoop(affix_state::inject(container))
+        .get(root)
+        .push(Router::with_path("health").get(health))
+{%- if observability == 'complete' %}
+        .push(Router::with_path(metrics::METRICS_PATH).get(scrape))
+{%- endif %}
+        .push(Router::with_path(OPENAPI_PATH).get(openapi))
+        .push(Router::with_path("docs/{**file}").get(swagger))
+        .push(Router::with_path("api/v1").push(v1::dummy::routes::router()));
+    Service::new(router)
+        // Outermost, so it sees the final status of every request.
+        .hoop(Observe)
+        .hoop(CatchPanic::new())
+        .hoop(cors)
+}
+
+fn cors(settings: &Settings) -> CorsHandler {
+    let origins: Vec<HeaderValue> = settings
+        .cors_origins()
+        .filter_map(|origin| origin.parse().ok())
+        .collect();
+    let allowed = if origins.iter().any(|origin| origin == "*") {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::list(origins)
+    };
+    Cors::new()
+        .allow_origin(allowed)
+        .allow_methods(Any)
+        .allow_headers(Any)
+        .into_handler()
+}
+
+/// What the router injected in every request.
+pub(super) fn container(depot: &Depot) -> Result<Arc<ApplicationContainer>, ApiError> {
+    depot
+        .get_typed::<Arc<ApplicationContainer>>()
+        .map(Arc::clone)
+        .map_err(|_| DomainError::unexpected("the container is not in the depot").into())
+}
+
+#[handler]
+async fn root(depot: &mut Depot) -> Result<Json<Value>, ApiError> {
+    let app_name = &container(depot)?.settings.app_name;
+    Ok(Json(json!({"service": app_name, "docs": DOCS_PATH})))
+}
+
+/// Liveness and database check
+#[utoipa::path(get, path = "/health", tag = "meta", responses(
+    (status = 200, body = Health),
+    (status = 503, body = Health, description = "A dependency is down"),
+))]
+#[handler]
+pub(super) async fn health(
+    depot: &mut Depot,
+    response: &mut Response,
+) -> Result<Json<Health>, ApiError> {
+    let (status, body) = check_health(container(depot)?.as_ref()).await;
+    response.status_code(StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE));
+    Ok(Json(body))
+}
+{%- if observability == 'complete' %}
+
+#[handler]
+async fn scrape(response: &mut Response) {
+    send(response, metrics::CONTENT_TYPE, metrics::render());
+}
+{%- endif %}
+
+#[handler]
+async fn openapi() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+#[handler]
+async fn swagger(request: &mut Request, response: &mut Response) {
+    // The page loads its files relative to /docs/, so the final slash matters.
+    if request.uri().path() == "/docs" {
+        response.render(Redirect::permanent(DOCS_PATH));
+        return;
+    }
+    let file: String = request.param("file").unwrap_or_default();
+    match swagger_file(&file) {
+        Some((content_type, contents)) => send(response, &content_type, contents),
+        None => {
+            response.status_code(StatusCode::NOT_FOUND);
+        }
+    }
+}
+
+fn send(response: &mut Response, content_type: &str, body: impl Into<salvo::hyper::body::Bytes>) {
+    if let Ok(content_type) = content_type.parse() {
+        response.headers_mut().insert(CONTENT_TYPE, content_type);
+    }
+    response.body(body.into());
+}

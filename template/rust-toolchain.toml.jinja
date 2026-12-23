@@ -1,0 +1,5 @@
+# rustup installs this toolchain on the first `cargo` command.
+[toolchain]
+channel = "{{ rust_version }}"
+components = ["clippy", "llvm-tools", "rustfmt"]
+profile = "minimal"

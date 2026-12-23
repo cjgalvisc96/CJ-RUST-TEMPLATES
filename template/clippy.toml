@@ -1,0 +1,3 @@
+allow-unwrap-in-tests = true
+# Product names, not code: no backticks needed.
+doc-valid-idents = ["..", "DynamoDB", "OpenAPI"]

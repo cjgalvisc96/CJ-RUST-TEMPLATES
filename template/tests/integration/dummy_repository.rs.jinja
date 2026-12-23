@@ -1,0 +1,64 @@
+use {{ module_name }}::contexts::{
+    dummy::domain::entities::{Dummy, DummyId},
+    shared::domain::errors::DomainError,
+};
+
+use crate::support::with_container;
+
+#[tokio::test]
+async fn add_update_and_soft_delete() {
+    with_container(async |container| {
+        let repository = &container.dummy.repository;
+        let unit_of_work = &container.shared.unit_of_work;
+        let mut dummy = Dummy::create("Widget", "A thing").unwrap();
+        unit_of_work.run(repository.add(&dummy)).await.unwrap();
+
+        dummy.update_details(Some("Gadget"), None).unwrap();
+        unit_of_work.run(repository.update(&dummy)).await.unwrap();
+        let loaded = unit_of_work.run(repository.get(dummy.id())).await.unwrap();
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.id(), dummy.id());
+        assert_eq!((loaded.name(), loaded.description()), ("Gadget", "A thing"));
+
+        for _ in 0..2 {
+            // The second time there is nothing left to delete: not an error.
+            let delete = repository.delete(dummy.id());
+            unit_of_work.run(delete).await.unwrap();
+        }
+        let gone = unit_of_work.run(repository.get(dummy.id())).await.unwrap();
+        assert!(gone.is_none(), "deleted dummies are invisible");
+        assert_eq!(unit_of_work.run(repository.count()).await.unwrap(), 0);
+        let error = unit_of_work.run(repository.update(&dummy)).await;
+        assert!(matches!(error, Err(DomainError::NotFound { .. })));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn list_oldest_first_and_count() {
+    with_container(async |container| {
+        let repository = &container.dummy.repository;
+        let unit_of_work = &container.shared.unit_of_work;
+        for name in ["A", "B", "C"] {
+            let dummy = Dummy::create(name, "").unwrap();
+            unit_of_work.run(repository.add(&dummy)).await.unwrap();
+            // Creation times have millisecond resolution in some databases.
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        let names = async |limit, offset| {
+            let page = unit_of_work.run(repository.list(limit, offset));
+            let names = page.await.unwrap();
+            let names = names.iter().map(|dummy| dummy.name().to_owned());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(names(10, 0).await, ["A", "B", "C"]);
+        assert_eq!(names(1, 1).await, ["B"]);
+        assert!(names(10, 3).await.is_empty());
+        assert_eq!(unit_of_work.run(repository.count()).await.unwrap(), 3);
+
+        let missing = DummyId::generate();
+        let missing = unit_of_work.run(repository.get(&missing)).await.unwrap();
+        assert!(missing.is_none());
+    })
+    .await;
+}

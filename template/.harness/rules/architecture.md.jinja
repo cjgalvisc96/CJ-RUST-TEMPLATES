@@ -1,0 +1,55 @@
+# Rule: Architecture
+
+These are hard rules. They are enforced by `tests/architecture/`
+(`task check:architecture`). Do not weaken a rule to make a change pass — fix the change.
+
+## Dependency direction
+
+Within every bounded context under `src/contexts/`:
+
+```
+domain ← application ← infrastructure   (dependencies point inward, never reversed)
+```
+
+- `domain` is pure Rust: entities, value objects, events, errors and repository/port **traits**. No
+  database driver, no serde, no framework.
+- `application` depends only on `domain`. One struct per use case, dependencies injected through
+  `new` as `Arc<dyn Port>`, plain structs as input and output.
+- `infrastructure` implements the domain ports on {{ db_title }}.
+
+## Keep it simple
+
+- Each layer is a folder with **one file per kind of thing**: `domain/{entities,events,errors,
+  repositories}.rs`, `application/{dto,commands,queries}.rs`, `infrastructure/repositories.rs`.
+  No folder or file per type, and no re-exports: `mod.rs` only declares modules, and a name is
+  used from the module that defines it. Split a file by aggregate only when it grows past a few hundred lines.
+- Aggregate ids are `<prefix>-<uuid>` strings (`impl Entity for Dummy`), typed by the shared
+  `EntityId<Dummy>`.
+- Do not add a layer, trait, port or setting until something needs it.
+
+## Only `container.rs` crosses layers
+
+A context's `container.rs` is the **only** module permitted to import across its layers: it
+binds each port to its adapter.
+
+## Context isolation
+
+- Bounded contexts must **not** use each other. `shared` is the only common kernel, and it
+  never uses a bounded context.
+- Contexts communicate **only through contracts** in `contexts/shared/contracts/<context>.rs`:
+  plain struct **messages** and one trait, the **service**, per context — the equivalent of a
+  `.proto` file. Contracts contain no logic.
+- The owning context implements its contract (`application/service.rs`) and exposes it in its
+  container. A consumer takes an `Arc<dyn DummyService>` in `new`; `platform/container.rs` passes the
+  implementation in.
+- Messages carry ids and plain values — never an entity, a database model or a DTO of another
+  context.
+
+## Presentation purity
+
+- {{ framework_title }} is used in `presentation/` **only** — never in `contexts/` or `platform/`.
+- Route handlers call use cases only — no business logic in them.
+- Each handler runs its use case in one Unit of Work: `container.shared.unit_of_work.run(…)`.
+- **Request/response models map to/from application structs, never to database models.**
+- Domain errors are translated to HTTP in one place: `presentation/api/errors.rs` (status
+  mapping) and `presentation/api/error_handlers.rs` (framework hook).

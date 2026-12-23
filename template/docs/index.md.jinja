@@ -1,0 +1,34 @@
+# {{ app_name }}
+
+{{ description }}
+
+A modular monolith on **{{ framework_title }}** and **{{ db_title }}**, organised by bounded
+context and layered the Domain-Driven Design way.
+
+## Quick start
+
+```bash
+task env:create          # cargo tools, dependencies, .env
+task {{ container }}:up           # {{ db_title }} and the API on http://localhost:8000
+task {{ container }}:smoke        # /health and a create/list round-trip
+task check:all           # lint, types, dead code, security, tests + coverage, architecture
+```
+
+## API
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| `GET` | `/health` | Liveness and database check |
+| `POST` | `/api/v1/dummies` | Create a dummy |
+| `GET` | `/api/v1/dummies?limit=&offset=` | List dummies (paginated) |
+| `GET` | `/api/v1/dummies/{id}` | Get one dummy |
+| `PATCH` | `/api/v1/dummies/{id}` | Update a dummy |
+| `DELETE` | `/api/v1/dummies/{id}` | Soft-delete a dummy |
+
+`dummy` is an example bounded context: a complete vertical slice to copy, rename or delete.
+
+## Where to go next
+
+- [Architecture](architecture.md) — the layers, what may import what, and how to add code.
+- [Development](development.md) — everyday tasks, tests and the quality gates.
+- [Operations](operations.md) — containers, the database, configuration and observability.

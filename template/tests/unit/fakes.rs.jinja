@@ -1,0 +1,88 @@
+//! In-memory implementations of the domain ports.
+
+use std::sync::Mutex;
+
+use async_trait::async_trait;
+
+use {{ module_name }}::contexts::{
+    dummy::domain::{
+        entities::{Dummy, DummyId},
+        errors::dummy_not_found,
+        repositories::DummyRepository,
+    },
+    shared::domain::{
+        errors::DomainError,
+        events::{DomainEvent, EventPublisher},
+    },
+};
+
+#[derive(Default)]
+pub(crate) struct FakeEventPublisher {
+    published: Mutex<Vec<&'static str>>,
+}
+
+impl FakeEventPublisher {
+    /// The names of the events published so far.
+    pub(crate) fn published(&self) -> Vec<&'static str> {
+        self.published.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl EventPublisher for FakeEventPublisher {
+    async fn publish_all(&self, events: Vec<Box<dyn DomainEvent>>) -> Result<(), DomainError> {
+        let names = events.iter().map(|event| event.name());
+        self.published.lock().unwrap().extend(names);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FakeDummyRepository {
+    dummies: Mutex<Vec<Dummy>>,
+}
+
+fn copy(dummy: &Dummy) -> Dummy {
+    Dummy::restore(dummy.id().clone(), dummy.name(), dummy.description()).unwrap()
+}
+
+#[async_trait]
+impl DummyRepository for FakeDummyRepository {
+    async fn add(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        self.dummies.lock().unwrap().push(copy(dummy));
+        Ok(())
+    }
+
+    async fn get(&self, id: &DummyId) -> Result<Option<Dummy>, DomainError> {
+        let dummies = self.dummies.lock().unwrap();
+        Ok(dummies.iter().find(|dummy| dummy.id() == id).map(copy))
+    }
+
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Dummy>, DomainError> {
+        let dummies = self.dummies.lock().unwrap();
+        let page = dummies.iter().skip(offset as usize).take(limit as usize);
+        Ok(page.map(copy).collect())
+    }
+
+    async fn count(&self) -> Result<u64, DomainError> {
+        Ok(self.dummies.lock().unwrap().len() as u64)
+    }
+
+    async fn update(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let mut dummies = self.dummies.lock().unwrap();
+        let stored = dummies
+            .iter_mut()
+            .find(|stored| stored.id() == dummy.id())
+            .ok_or_else(|| dummy_not_found(dummy.id().as_str()))?;
+        *stored = copy(dummy);
+        Ok(())
+    }
+
+    async fn delete(&self, id: &DummyId) -> Result<(), DomainError> {
+        self.dummies
+            .lock()
+            .unwrap()
+            .retain(|dummy| dummy.id() != id);
+        Ok(())
+    }
+}

@@ -1,0 +1,51 @@
+//! Wires the dummy context — the one place that knows which adapter backs each port.
+
+use std::sync::Arc;
+
+use crate::contexts::{
+    dummy::{
+        application::{
+            commands::{CreateDummyCommand, DeleteDummyCommand, UpdateDummyCommand},
+            queries::{GetDummyQuery, ListDummiesQuery},
+            service::DummyContractService,
+        },
+        domain::repositories::DummyRepository,
+        infrastructure::repositories::{{ repository_struct }},
+    },
+    shared::{container::SharedContainer, contracts::dummy::DummyService},
+};
+
+pub struct DummyContainer {
+    pub repository: Arc<dyn DummyRepository>,
+    pub create_dummy: CreateDummyCommand,
+    pub update_dummy: UpdateDummyCommand,
+    pub delete_dummy: DeleteDummyCommand,
+    pub get_dummy: GetDummyQuery,
+    pub list_dummies: ListDummiesQuery,
+    /// What other contexts receive: the contract, never this context's internals.
+    pub service: Arc<dyn DummyService>,
+}
+
+impl DummyContainer {
+    #[must_use]
+    pub fn new(shared: &SharedContainer) -> Self {
+{%- if db == 'postgres' %}
+        let repository: Arc<dyn DummyRepository> = Arc::new({{ repository_struct }});
+{%- else %}
+        let repository: Arc<dyn DummyRepository> =
+            Arc::new({{ repository_struct }}::new(&shared.database));
+{%- endif %}
+        Self {
+            create_dummy: CreateDummyCommand::new(
+                Arc::clone(&repository),
+                Arc::clone(&shared.event_publisher),
+            ),
+            update_dummy: UpdateDummyCommand::new(Arc::clone(&repository)),
+            delete_dummy: DeleteDummyCommand::new(Arc::clone(&repository)),
+            get_dummy: GetDummyQuery::new(Arc::clone(&repository)),
+            list_dummies: ListDummiesQuery::new(Arc::clone(&repository)),
+            service: Arc::new(DummyContractService::new(Arc::clone(&repository))),
+            repository,
+        }
+    }
+}

@@ -1,0 +1,47 @@
+//! What the Unit of Work promises, against the real PostgreSQL.
+
+use {{ module_name }}::contexts::{dummy::domain::entities::Dummy, shared::domain::errors::DomainError};
+
+use crate::support::with_container;
+
+#[tokio::test]
+async fn a_failed_operation_is_rolled_back() {
+    with_container(async |container| {
+        let repository = &container.dummy.repository;
+        let unit_of_work = &container.shared.unit_of_work;
+        let dummy = Dummy::create("Widget", "").unwrap();
+        let operation = async {
+            repository.add(&dummy).await?;
+            assert_eq!(repository.count().await?, 1, "visible inside the operation");
+            Err::<(), _>(DomainError::Conflict("changed my mind".to_owned()))
+        };
+        let error = unit_of_work.run(operation).await;
+        assert!(matches!(error, Err(DomainError::Conflict(_))));
+        assert_eq!(unit_of_work.run(repository.count()).await.unwrap(), 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn repositories_need_a_unit_of_work() {
+    with_container(async |container| {
+        let error = container.dummy.repository.count().await.unwrap_err();
+        assert!(error.to_string().contains("UnitOfWork"), "{error}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_statement_that_fails_is_an_unexpected_error() {
+    with_container(async |container| {
+        let repository = &container.dummy.repository;
+        let dummy = Dummy::create("Widget", "").unwrap();
+        let twice = async {
+            repository.add(&dummy).await?;
+            repository.add(&dummy).await
+        };
+        let error = container.shared.unit_of_work.run(twice).await;
+        assert!(matches!(error, Err(DomainError::Unexpected(_))));
+    })
+    .await;
+}

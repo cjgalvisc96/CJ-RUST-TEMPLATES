@@ -1,0 +1,365 @@
+version: "3"
+
+vars:
+  CONTAINER: "{{ container }}"
+  # Without the exporter's address: the Docker CLI would send its own traces there too.
+  COMPOSE: "env -u OTEL_EXPORTER_OTLP_ENDPOINT {{ container }} compose"
+  MKDOCS: "uvx --with 'mkdocs-material>=9.5,<10' --from 'mkdocs>=1.6,<2' mkdocs"
+  HOST_API_PORT: '{% raw %}{{.HOST_API_PORT | default "8000"}}{% endraw %}'
+{%- if observability_engine == 'datadog' %}
+  # DD_SIMULATE=true swaps Datadog for a local fake intake, so no API key is needed.
+  DD_SIMULATE: '{% raw %}{{.DD_SIMULATE | default "false" | lower}}{% endraw %}'
+  OBS_COMPOSE: '{% raw %}{{if eq .DD_SIMULATE "true"}}env DD_API_KEY=simulated {{.COMPOSE}} -f observability/compose.yml -f observability/compose.simulate.yml{{else}}{{.COMPOSE}} -f observability/compose.yml{{end}}{% endraw %}'
+{%- else %}
+  OBS_COMPOSE: '{% raw %}{{.COMPOSE}} -f observability/compose.yml{% endraw %}'
+{%- endif %}
+{%- if migrations == 'atlas' %}
+  # The Community edition (Apache 2.0).
+  ATLAS_IMAGE: "docker.io/arigaio/atlas:latest-community"
+  # Expanded by the shell from .env when a task runs.
+  ATLAS_URL: "postgres://$DB_USER:$DB_PASSWORD@db:5432/$DB_NAME?sslmode=disable"
+{%- elif migrations == 'sqlx' %}
+  # For sqlx-cli, which runs on the host. Expanded by the shell from .env when a task runs.
+  DATABASE_URL: "postgres://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/$DB_NAME"
+{%- endif %}
+
+dotenv: [".env"]
+
+silent: true
+
+tasks:
+  default:
+    desc: List available tasks
+    cmds:
+      - task --list-all
+
+  env:create:
+    desc: Install the cargo tools the tasks use, download the dependencies, and seed .env
+    preconditions:
+      - sh: command -v cargo
+        msg: "cargo not found. Install Rust: https://rustup.rs"
+    cmds:
+      # cargo-binstall fetches prebuilt binaries instead of compiling each tool.
+      - command -v cargo-binstall > /dev/null || cargo install --locked cargo-binstall
+      - cargo binstall --no-confirm --disable-telemetry cargo-nextest cargo-llvm-cov cargo-deny cargo-machete watchexec-cli{{ ' sqlx-cli' if migrations == 'sqlx' }}
+      - cargo fetch
+      - "[ -f .env ] || cp .env.example .env"
+
+  run:
+    desc: Run the API on the host with hot reload (needs the database up — task {{ container }}:up)
+    cmds:
+      - watchexec --restart --watch src --watch Cargo.toml -- cargo run
+
+  # --- Quality gates -----------------------------------------------------------
+  check:linter:
+    desc: Verify formatting (rustfmt) and lint, types included (clippy, warnings are errors)
+    cmds:
+      - cargo fmt --check
+      - cargo clippy --all-targets --locked -- --deny warnings
+
+  check:deadcode:
+    desc: Detect dependencies nothing uses (cargo-machete); clippy already rejects unused code
+    cmds:
+      - cargo machete
+
+  check:security:
+    desc: Check the dependencies for vulnerabilities, licences and sources (cargo-deny)
+    cmds:
+      - cargo deny --log-level error check
+
+  check:architecture:
+    desc: Enforce the layer boundaries and that contexts only talk through contracts
+    cmds:
+      - cargo nextest run --locked --test architecture
+
+  check:all:
+    desc: Run every gate — lint and types, dead code, security, tests + coverage, architecture
+    cmds:
+      - task: check:linter
+      - task: check:deadcode
+      - task: check:security
+      - task: test:coverage
+      - task: check:architecture
+
+  fix:linter:
+    desc: Auto-fix lint issues and format code
+    cmds:
+      - cargo clippy --fix --allow-dirty --allow-staged --all-targets
+      - cargo fmt
+
+  # --- Tests -------------------------------------------------------------------
+  test:db:
+    desc: Start the local {{ db_title }} that the integration tests run against
+    # A CI pipeline provides its own.
+    status:
+      - test -n "$CI"
+    cmds:
+      - task: {{ container }}:_check
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --wait db"
+
+  test:unit:
+    desc: Run the unit test suite
+    cmds:
+      - cargo nextest run --locked --test unit
+
+  test:integration:
+    desc: Run the integration suite — repositories and the HTTP API, on {{ db_title }}
+    deps: [test:db]
+    cmds:
+      - cargo nextest run --locked --test integration
+
+  test:all:
+    desc: Run the entire test suite (unit + integration + architecture)
+    deps: [test:db]
+    cmds:
+      - cargo nextest run --locked
+
+  test:coverage:
+    desc: Run unit + integration with coverage (fails under 95 % of lines)
+    deps: [test:db]
+    cmds:
+      # Left out: the binaries and the OpenTelemetry wiring, which needs a collector.
+      - >-
+        cargo llvm-cov nextest --locked --test unit --test integration
+        --fail-under-lines 95 --ignore-filename-regex 'src/(main|bin/.*|platform/telemetry)\.rs$'
+
+  clean:cache:
+    desc: Remove the build artifacts
+    cmds:
+      - cargo clean
+      - rm -rf site
+
+  # --- Local stack ({{ container }}) ---------------------------------------------------
+  {{ container }}:_check:
+    internal: true
+    preconditions:
+      - sh: command -v {% raw %}{{.CONTAINER}}{% endraw %}
+{%- if container == 'podman' %}
+        msg: "Podman not found. Install: https://podman.io/docs/installation"
+{%- else %}
+        msg: "Docker not found. Install: https://docs.docker.com/engine/install/"
+{%- endif %}
+    cmds:
+      - "[ -f .env ] || cp .env.example .env"
+
+  {{ container }}:up:
+    desc: "Build and start the local stack: {{ db_title }} and the API (hot reload)"
+    deps: [{{ container }}:_check]
+    cmds:
+      # Unless OBSERVABILITY_ENABLE=false the API exports telemetry, so its collector starts
+      # before it (the database goes first only to create the network they share).
+      - |
+        if [ "$(printf '%s' "$OBSERVABILITY_ENABLE" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+          {% raw %}{{.COMPOSE}}{% endraw %} up -d db
+          {% raw %}{{.OBS_COMPOSE}}{% endraw %} up -d
+{%- if observability_engine == 'datadog' %}
+          echo "Observability is on → {% raw %}{{if eq .DD_SIMULATE "true"}}simulated Datadog on http://localhost:${HOST_FAKEINTAKE_PORT:-8090} (task observability:check){{else}}telemetry goes to Datadog (${DD_SITE:-datadoghq.com}){{end}}{% endraw %}"
+{%- else %}
+          echo "Observability is on → Grafana http://localhost:${HOST_GRAFANA_PORT:-3000}"
+{%- endif %}
+        fi
+      - "{% raw %}{{.COMPOSE}}{% endraw %} up -d --build --wait db app"
+      - echo "API is up → http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}  (logs — task {{ container }}:logs)"
+
+  {{ container }}:down:
+    desc: Stop and remove the containers (keeps the database volume)
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} down"
+
+  {{ container }}:logs:
+    desc: Tail logs from all services
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} logs -f"
+
+  {{ container }}:shell:
+    desc: Open a shell in the running app container
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} exec app /bin/bash"
+
+  {{ container }}:smoke:
+    desc: Verify the running stack — /health 200 (database ok) and a dummies round-trip
+    cmds:
+      - |
+        set -e
+        base="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}"
+        echo "GET /health";  curl -fsS "$base/health"; echo
+        echo "POST /api/v1/dummies"
+        curl -fsS -X POST "$base/api/v1/dummies" -H 'content-type: application/json' -d '{"name":"smoke"}'; echo
+        echo "GET /api/v1/dummies"; curl -fsS "$base/api/v1/dummies?limit=1"; echo
+        echo "Stack is healthy."
+
+  {{ container }}:prune:
+    desc: Remove ALL of this project's containers, images, volumes and networks
+    cmds:
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} down -v --remove-orphans 2>/dev/null || true"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} down -v --remove-orphans --rmi local"
+{%- if migrations == 'sqlx' %}
+
+  # --- Migrations (sqlx) -------------------------------------------------------
+  sqlx:migrate:
+    desc: Apply pending migrations to the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.COMPOSE}}{% endraw %} build --quiet migrate"
+      - "{% raw %}{{.COMPOSE}}{% endraw %} run --rm migrate"
+
+  sqlx:status:
+    desc: Show applied and pending migrations for the running database
+    cmds:
+      - cargo sqlx migrate info --database-url "{% raw %}{{.DATABASE_URL}}{% endraw %}"
+
+  sqlx:new:
+    desc: Create a new pair of up/down migrations to hand-write (NAME=add_something)
+    requires:
+      vars: [NAME]
+    cmds:
+      - cargo sqlx migrate add -r {% raw %}{{.NAME}}{% endraw %}
+      - echo "Edit the new files under migrations/, then run — task sqlx:migrate"
+
+  sqlx:revert:
+    desc: Undo the last applied migration
+    cmds:
+      - cargo sqlx migrate revert --database-url "{% raw %}{{.DATABASE_URL}}{% endraw %}"
+{%- elif migrations == 'atlas' %}
+
+  # --- Migrations (Atlas) ------------------------------------------------------
+  atlas:migrate:
+    desc: Apply pending migrations to the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --network {{ app_name }}-net -v "$PWD/migrations:/work:ro" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate apply --url "{% raw %}{{.ATLAS_URL}}{% endraw %}" --dir file://versions
+
+  atlas:status:
+    desc: Show applied and pending migrations for the running database
+    deps: [{{ container }}:_check]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --network {{ app_name }}-net -v "$PWD/migrations:/work:ro" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate status --url "{% raw %}{{.ATLAS_URL}}{% endraw %}" --dir file://versions
+
+  atlas:diff:
+    desc: Generate a migration from migrations/schema.sql (NAME=add_something)
+    deps: [{{ container }}:_check]
+    requires:
+      vars: [NAME]
+    cmds:
+      # Atlas diffs the schema against the migrations, on a throwaway database.
+      - |
+        dev={{ app_name }}-atlas-dev
+        {% raw %}{{.CONTAINER}}{% endraw %} run -d --rm --name $dev -e POSTGRES_PASSWORD=dev docker.io/library/postgres:17-alpine > /dev/null
+        trap '{% raw %}{{.CONTAINER}}{% endraw %} rm -f $dev > /dev/null' EXIT
+        until {% raw %}{{.CONTAINER}}{% endraw %} exec $dev pg_isready -q -h localhost -U postgres; do sleep 1; done
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --network container:$dev --user "$(id -u):$(id -g)" \
+          -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate diff {% raw %}{{.NAME}}{% endraw %} --dir file://versions --to file://schema.sql \
+          --dev-url "postgres://postgres:dev@localhost:5432/postgres?sslmode=disable"
+      - echo "Review the new file under migrations/versions/ before committing."
+
+  atlas:new:
+    desc: Create a new empty versioned migration to hand-edit (NAME=add_something)
+    deps: [{{ container }}:_check]
+    requires:
+      vars: [NAME]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate new {% raw %}{{.NAME}}{% endraw %} --dir file://versions
+      - echo "Edit the new file under migrations/versions/, then run — task atlas:hash"
+
+  atlas:hash:
+    desc: Recompute migrations/versions/atlas.sum after editing migration files
+    deps: [{{ container }}:_check]
+    cmds:
+      - |
+        {% raw %}{{.CONTAINER}}{% endraw %} run --rm --user "$(id -u):$(id -g)" -v "$PWD/migrations:/work" -w /work {% raw %}{{.ATLAS_IMAGE}}{% endraw %} \
+          migrate hash --dir file://versions
+{%- elif migrations == 'init' %}
+
+  # --- Tables ------------------------------------------------------------------
+  db:init:
+    desc: Create the missing DynamoDB tables on the endpoint configured in .env
+    cmds:
+      - cargo run --locked --bin {{ app_name }}-db-init
+{%- endif %}
+
+  # --- Observability -----------------------------------------------------------
+  observability:up:
+{%- if observability_engine == 'datadog' %}
+    desc: Start the OpenTelemetry Collector that forwards telemetry to Datadog (needs DD_API_KEY)
+{%- else %}
+    desc: Start the OpenTelemetry Collector, Tempo, {{ 'Loki, ' if observability == 'complete' }}Prometheus and Grafana (http://localhost:3000)
+{%- endif %}
+    deps: [{{ container }}:_check]
+    cmds:
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} up -d"
+{%- if observability_engine == 'datadog' %}
+      - echo "Collector is up → {% raw %}{{if eq .DD_SIMULATE "true"}}simulated Datadog on http://localhost:${HOST_FAKEINTAKE_PORT:-8090}{{else}}Datadog ${DD_SITE:-datadoghq.com}{{end}}{% endraw %}  (with OBSERVABILITY_ENABLE=true, task {{ container }}:up starts it too)"
+{%- else %}
+      - echo "Grafana → http://localhost:${HOST_GRAFANA_PORT:-3000}  (with OBSERVABILITY_ENABLE=true, task {{ container }}:up starts this stack too)"
+{%- endif %}
+
+  observability:down:
+    desc: Stop and remove the observability stack
+    cmds:
+      - "{% raw %}{{.OBS_COMPOSE}}{% endraw %} down -v"
+{%- if observability_engine == 'datadog' %}
+
+  observability:check:
+    desc: Send a request round-trip and show what the simulated Datadog received (needs DD_SIMULATE=true)
+    cmds:
+      - |
+        intake="http://localhost:${HOST_FAKEINTAKE_PORT:-8090}/fakeintake"
+        curl -fs "$intake/routestats" > /dev/null || {
+          echo "The simulated Datadog is not running. In .env keep OBSERVABILITY_ENABLE=true and DD_SIMULATE=true, then run — task {{ container }}:up"
+          exit 1
+        }
+        # Create, read and delete a dummy: that produces traces, metrics and log lines.
+        base="http://localhost:{% raw %}{{.HOST_API_PORT}}{% endraw %}/api/v1/dummies"
+        id=$(curl -fsS -X POST "$base" -H 'content-type: application/json' -d '{"name":"observability-check"}' | grep -o '"id": *"[^"]*"' | cut -d'"' -f4)
+        [ -n "$id" ] || {
+          echo "The API is not answering on $base — task {{ container }}:up"
+          exit 1
+        }
+        curl -fsS -o /dev/null "$base/$id"
+        curl -fsS -o /dev/null -X DELETE "$base/$id"
+        echo "Sent a create / read / delete round-trip; waiting for it to arrive (up to 90 s)…"
+        signals="Traces:/api/v0.2/traces Metrics:/api/v2/series{{ ' Logs:/api/v2/logs' if observability == 'complete' else '' }}"
+        for attempt in $(seq 1 18); do
+          stats=$(curl -fs "$intake/routestats"); report=""; missing=0
+          for pair in $signals; do
+            name=${pair%%:*}; route=${pair#*:}
+            count=$(printf '%s' "$stats" | grep -o "\"$route\":{[^}]*\"count\":[0-9]*" | grep -o '[0-9]*$' || true)
+            # Any trace will not do: it has to be the request sent above.
+            if [ "$name" = Traces ] && ! curl -fs "$intake/payloads?endpoint=$route" | grep -o '"data": *"[^"]*"' | cut -d'"' -f4 |
+              while read -r data; do printf '%s' "$data" | base64 -d | gzip -dcf; done | grep -aF 'POST /api/v1/dummies' > /dev/null; then
+              count=""
+            fi
+            if [ -n "$count" ]; then
+              report="$report\nok       $name: $count payloads on $route"
+            else
+              report="$report\nMISSING  $name: nothing on $route"; missing=1
+            fi
+          done
+          [ "$missing" = 0 ] && break
+          sleep 5
+        done
+        printf '%b\n' "${report#\\n}"
+        if [ "$missing" = 1 ]; then
+          echo "Not everything arrived. Check the collector — {{ container }} logs {{ app_name }}-otel-collector"
+          exit 1
+        fi
+        echo "Everything Datadog needs is arriving. Payloads — $intake/payloads?endpoint=<route>"
+{%- endif %}
+
+  # --- Documentation -----------------------------------------------------------
+  docs:serve:
+    desc: Serve the documentation site on http://127.0.0.1:8001 (needs uv)
+    cmds:
+      - "{% raw %}{{.MKDOCS}}{% endraw %} serve -a 127.0.0.1:8001"
+
+  docs:build:
+    desc: Build the documentation site into ./site (fails on broken links)
+    cmds:
+      - "{% raw %}{{.MKDOCS}}{% endraw %} build --strict"

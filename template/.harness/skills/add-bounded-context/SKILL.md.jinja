@@ -1,0 +1,116 @@
+---
+name: add-bounded-context
+description: >-
+  Add a new bounded context as a full vertical slice (domain → application → infrastructure →
+  container.rs), register it in the root ApplicationContainer, expose it through the {{ framework_title }} API, and write its tests.
+---
+
+# Skill: Add a Bounded Context
+
+Use this when introducing a new top-level domain (a peer to `dummy`). A context owns a **full
+vertical slice** and must obey `.harness/rules/architecture.md`. The `dummy` context is the
+reference implementation — mirror it.
+
+## When NOT to use this
+
+If the capability belongs inside an existing context, add a use case instead (`add-use-case`
+skill). A new context is justified only by a genuinely separate domain.
+
+## Steps
+
+### 1. Scaffold the slice
+
+Create `src/contexts/<name>/`, one folder per layer and one file per kind of thing (every folder has
+a `mod.rs` that only declares its modules), and declare it in `src/contexts/mod.rs`:
+
+```
+contexts/<name>/
+├── domain/
+│   ├── entities.rs       # the aggregate and its id (`impl Entity`, PREFIX = "<name>")
+│   ├── events.rs
+│   ├── errors.rs
+│   └── repositories.rs   # the repository port
+├── application/
+│   ├── dto.rs            # use-case inputs and outputs
+│   ├── commands.rs       # one struct per write use case
+│   └── queries.rs        # one struct per read use case
+├── infrastructure/
+│   └── repositories.rs   # the {{ db_title }} repository
+└── container.rs          # <Name>Container: binds the port to the repository
+```
+
+### 2. Build inside-out
+
+1. **`domain/`** — pure Rust: the aggregate, its id, its errors and the repository trait.
+2. **`application/`** — use cases that depend only on the domain traits.
+{%- if db == 'postgres' %}
+3. **`infrastructure/`** — a private `#[derive(FromRow)]` row that converts to the entity, and the
+   repository, which runs its statements on `current_transaction()`
+   (`contexts/shared/infrastructure/database.rs`).
+{%- elif db == 'mongo' %}
+3. **`infrastructure/`** — a private serde document that converts to the entity, and the repository,
+   built on `Database::collection` (`contexts/shared/infrastructure/database.rs`).
+{%- else %}
+3. **`infrastructure/`** — the table name and the repository, built on `Database::table`
+   (`contexts/shared/infrastructure/database.rs`).
+{%- endif %}
+
+### 3. Schema
+
+{% if migrations == 'sqlx' -%}
+`task sqlx:new NAME=add_<name>` creates an up/down pair under `migrations/`; write both. Every table
+carries the base columns of the baseline: prefixed id, timestamps, soft delete.
+{%- elif migrations == 'atlas' -%}
+Add the table to `migrations/schema.sql`, with the base columns of `dummies`, then
+`task atlas:diff NAME=add_<name>` generates the migration; review it before committing.
+{%- elif migrations == 'init' -%}
+Add the table name to `ensure_tables` in `src/platform/container.rs`; `task db:init` creates it.
+{%- else -%}
+Nothing to do: MongoDB creates the collection on first write. Create any index the context needs
+where its repository is wired.
+{%- endif %}
+
+### 4. Register the container
+
+`platform/container.rs`: add a `pub <name>: <Name>Container` field, built with
+`<Name>Container::new(&shared)`.
+
+### 4b. Contracts with other contexts
+
+Contexts never use each other; they talk through `contexts/shared/contracts/`.
+
+- **To offer something to other contexts**: write `contexts/shared/contracts/<name>.rs` (plain struct
+  messages and a `<Name>Service` trait), implement it in `contexts/<name>/application/service.rs`, and
+  expose it as an `Arc<dyn <Name>Service>` in the container. Mirror `contracts/dummy.rs` and
+  `dummy/application/service.rs`.
+- **To use another context**: take its contract in the use case (`Arc<dyn DummyService>`) and pass the
+  implementation in from `platform/container.rs`:
+
+```rust
+let dummy = DummyContainer::new(&shared);
+let <name> = <Name>Container::new(&shared, Arc::clone(&dummy.service));
+```
+
+- **If two contexts need each other**, the boundary is probably misplaced: move the rule, or have one
+  of them react to a domain event of the other (`InMemoryEventPublisher::subscribe`, wired in
+  `shared/container.rs`).
+
+`tests/integration/contracts.rs` shows a consumer, on the real service and on a fake.
+
+### 5. Presentation
+
+Add `presentation/api/v1/<name>/{serializers.rs,routes.rs}`, mount it in `presentation/api/app.rs`, and list
+its handlers in `presentation/api/docs.rs` for the OpenAPI document. The boundaries of the new context are
+enforced already (`tests/architecture`).
+
+### 6. Tests
+
+- `tests/unit/` — domain and use cases with in-memory fakes (add them to
+  `tests/unit/fakes.rs`).
+- `tests/integration/` — the repository and the API routes.
+
+## Verify
+
+```bash
+task check:all
+```

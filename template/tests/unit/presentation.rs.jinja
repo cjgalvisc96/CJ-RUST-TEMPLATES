@@ -1,0 +1,68 @@
+use {{ module_name }}::{
+    contexts::shared::domain::errors::DomainError,
+    presentation::api::{
+        errors::to_http_error,
+        pagination::PageQuery,
+        v1::dummy::serializers::CreateDummyRequest,
+        validation::{from_json, from_query},
+    },
+};
+
+#[test]
+fn domain_errors_map_to_http() {
+    let not_found = DomainError::NotFound {
+        entity: "Dummy",
+        id: "1".to_owned(),
+    };
+    let cases = [
+        (not_found, 404, "not_found", "Dummy not found: 1"),
+        (DomainError::Conflict("dup".into()), 409, "conflict", "dup"),
+        (
+            DomainError::Validation("bad".into()),
+            422,
+            "validation_error",
+            "bad",
+        ),
+        (
+            DomainError::unexpected("the password is hunter2"),
+            500,
+            "internal_error",
+            "Internal server error",
+        ),
+    ];
+    for (error, status, code, detail) in cases {
+        let (actual, body) = to_http_error(&error);
+        assert_eq!((actual, body.error, body.detail.as_str()), (status, code, detail));
+    }
+}
+
+#[test]
+fn a_report_tells_every_cause() {
+    let cause = "x".parse::<u8>().unwrap_err();
+    let error = anyhow::Error::from(cause).context("reading").context("starting");
+    let report = DomainError::unexpected(error).report();
+    assert_eq!(report, "unexpected failure: starting: reading: invalid digit found in string");
+}
+
+#[test]
+fn bodies_are_parsed_and_validated() {
+    let request: CreateDummyRequest = from_json(br#"{"name": "Widget"}"#).unwrap();
+    assert_eq!((request.name.as_str(), request.description.as_str()), ("Widget", ""));
+
+    let long = format!(r#"{% raw %}{{"name": "{}"}}{% endraw %}"#, "x".repeat(201));
+    for body in ["", "{}", "[]", r#"{"name": ""}"#, r#"{"name": 1}"#, &long] {
+        let result = from_json::<CreateDummyRequest>(body.as_bytes());
+        assert!(matches!(result, Err(DomainError::Validation(_))), "{body}");
+    }
+}
+
+#[test]
+fn pages_have_defaults_and_bounds() {
+    let page: PageQuery = from_query("").unwrap();
+    assert_eq!((page.limit, page.offset), (50, 0));
+    let page: PageQuery = from_query("limit=200&offset=3").unwrap();
+    assert_eq!((page.limit, page.offset), (200, 3));
+    for query in ["limit=0", "limit=201", "offset=-1", "limit=many"] {
+        assert!(from_query::<PageQuery>(query).is_err(), "{query}");
+    }
+}

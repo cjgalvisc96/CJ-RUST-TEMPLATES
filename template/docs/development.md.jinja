@@ -1,0 +1,54 @@
+# Development
+
+Requirements: [Rust](https://rustup.rs) — `rust-toolchain.toml` names the version and rustup installs
+it on the first `cargo` command —, [Task](https://taskfile.dev/) and
+{{ 'Podman' if container == 'podman' else 'Docker' }}. This documentation site also needs
+[uv](https://docs.astral.sh/uv/). Run `task` to list every task.
+
+## Everyday tasks
+
+| Task | What it does |
+|------|--------------|
+| `task env:create` | Install the cargo tools the tasks use, download dependencies, seed `.env` |
+| `task run` | Run the API on the host with hot reload (needs the database up) |
+| `task {{ container }}:up` | Start {{ db_title }} and the API in containers |
+| `task fix:linter` | Auto-fix lint issues and format |
+| `task check:all` | Every gate: lint, types, dead code, security, tests + coverage, architecture |
+| `task docs:serve` | Serve this documentation on http://127.0.0.1:8001 |
+
+## Tests
+
+| Tier | Path | What it covers |
+|------|------|----------------|
+| Unit | `tests/unit` | Domain, use cases and pure helpers with in-memory fakes — no I/O |
+| Integration | `tests/integration` | Repositories and the HTTP API against {{ db_title }} |
+| Architecture | `tests/architecture` | The layer boundaries |
+
+Integration tests run on the **real {{ db_title }}**, so what they prove holds in production. The
+tasks start the local one (`task test:db`) by themselves; in CI (`CI` set) they expect the pipeline's
+service. Each test gets its own {{ {'postgres': 'database, migrated from scratch and', 'mongo': 'database,', 'dynamo': 'tables,'}[db] }} dropped afterwards, and calls
+the API over HTTP on a free port.
+
+```bash
+task test:unit
+task test:integration
+task test:coverage       # fails under 95 % of lines
+```
+
+[nextest](https://nexte.st) runs the tests in parallel, each in its own process. To run one:
+`cargo nextest run --test unit -E 'test(a_blank_name)'`.
+
+## Quality gates
+
+| Task | Tool |
+|------|------|
+| `task check:linter` | rustfmt, and clippy with its pedantic lints (compiling is the type check) |
+| `task check:deadcode` | cargo-machete: dependencies nothing uses |
+| `task check:security` | cargo-deny: known vulnerabilities, licences, sources (`deny.toml`) |
+| `task check:architecture` | `tests/architecture` |
+| `task test:coverage` | nextest + cargo-llvm-cov |
+
+`check:security` reads the current advisory database, so it can start failing with no change here:
+update the crate it names (`cargo update -p <crate>`).
+
+CI (`{{ ci_file }}`) runs the same five tasks as independent jobs.

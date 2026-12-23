@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  born-green:
+    name: Generated ${{ matrix.framework }} app (${{ matrix.db }}, ${{ matrix.migration }}, ${{ matrix.observability }} observability, ${{ matrix.engine }}) passes its quality gate
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [axum, actix, salvo]
+        db: [postgres]
+        observability: [simple, complete]
+        engine: [datadog]
+        migration: [sqlx]
+        include:
+          - {framework: axum, db: postgres, observability: complete, engine: grafana, migration: atlas}
+          - {framework: axum, db: mongo, observability: complete, engine: datadog, migration: sqlx}
+          - {framework: axum, db: dynamo, observability: complete, engine: datadog, migration: sqlx}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Install Task
+        uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install the cargo tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-llvm-cov,cargo-deny,cargo-machete
+
+      - name: Configure git identity (create-app makes a first commit)
+        run: |
+          git config --global user.name "ci"
+          git config --global user.email "ci@example.invalid"
+
+      - name: Generate and check
+        # CI is set on the runner, and would make the project expect a database service.
+        run: env -u CI task test FRAMEWORK=${{ matrix.framework }} DB=${{ matrix.db }} OBSERVABILITY=${{ matrix.observability }} OBSERVABILITY_ENGINE=${{ matrix.engine }} DB_MIGRATION=${{ matrix.migration }}

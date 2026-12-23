@@ -1,0 +1,72 @@
+//! Contexts talk through contracts: a consumer sees the contract, the root container wires it.
+//!
+//! The consumer below stands in for a use case of a second bounded context. It depends on the
+//! contract from `contexts/shared/contracts` only — never on `contexts::dummy`.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+
+use {{ module_name }}::contexts::{
+    dummy::domain::entities::{Dummy, DummyId},
+    shared::{
+        contracts::dummy::{DummyService, DummySummary},
+        domain::errors::DomainError,
+    },
+};
+
+use crate::support::with_container;
+
+struct DescribeDummy {
+    dummies: Arc<dyn DummyService>,
+}
+
+impl DescribeDummy {
+    async fn execute(&self, dummy_id: &str) -> Result<String, DomainError> {
+        let dummy = self.dummies.get_dummy(dummy_id).await?;
+        Ok(dummy.map_or("unknown dummy".to_owned(), |dummy| {
+            format!("about {}", dummy.name)
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_consumer_reaches_the_dummy_context_through_its_contract() {
+    with_container(async |container| {
+        let describe = DescribeDummy {
+            dummies: Arc::clone(&container.dummy.service),
+        };
+        let dummy = Dummy::create("Widget", "").unwrap();
+        let operation = async {
+            container.dummy.repository.add(&dummy).await?;
+            let known = describe.execute(dummy.id().as_str()).await?;
+            let unknown = describe.execute(DummyId::generate().as_str()).await?;
+            Ok((known, unknown))
+        };
+        let (known, unknown) = container.shared.unit_of_work.run(operation).await.unwrap();
+        assert_eq!(known, "about Widget");
+        assert_eq!(unknown, "unknown dummy");
+    })
+    .await;
+}
+
+/// Any implementation of the contract will do — here, one with no database.
+struct FakeDummyService;
+
+#[async_trait]
+impl DummyService for FakeDummyService {
+    async fn get_dummy(&self, dummy_id: &str) -> Result<Option<DummySummary>, DomainError> {
+        Ok(Some(DummySummary {
+            id: dummy_id.to_owned(),
+            name: "Fake".to_owned(),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn a_consumer_accepts_any_implementation_of_the_contract() {
+    let describe = DescribeDummy {
+        dummies: Arc::new(FakeDummyService),
+    };
+    assert_eq!(describe.execute("dummy-1").await.unwrap(), "about Fake");
+}

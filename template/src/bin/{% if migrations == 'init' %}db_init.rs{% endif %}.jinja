@@ -1,0 +1,18 @@
+//! Creates the missing DynamoDB tables, then exits.
+//!
+//! Runs once before the API starts (`{{ app_name }}-db-init`), never inside the API process.
+
+use {{ module_name }}::platform::{
+    config::Settings, container::ApplicationContainer, telemetry::Telemetry,
+};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let settings = Settings::from_env()?;
+    let telemetry = Telemetry::install(&settings)?;
+    ApplicationContainer::new(settings).await.ensure_tables().await?;
+    tracing::info!("db_init.done");
+    telemetry.shutdown();
+    Ok(())
+}

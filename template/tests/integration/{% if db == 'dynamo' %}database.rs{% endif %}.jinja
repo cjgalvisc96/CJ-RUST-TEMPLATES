@@ -1,0 +1,10 @@
+use crate::support::with_container;
+
+#[tokio::test]
+async fn creating_the_tables_twice_changes_nothing() {
+    with_container(async |container| {
+        container.ensure_tables().await.unwrap();
+        container.shared.database.ping().await.unwrap();
+    })
+    .await;
+}

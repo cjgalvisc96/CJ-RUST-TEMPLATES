@@ -1,0 +1,126 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-{% raw %}${{ github.ref }}{% endraw %}
+  cancel-in-progress: true
+
+# Every gate is its own job: they run in parallel and report independently, so
+# one failure never hides another. Each job runs the same Taskfile target you
+# run locally. The tests job gets a {{ db_title }} service container.
+jobs:
+  lint:
+    name: Lint and types (rustfmt, clippy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # the one rust-toolchain.toml names
+      - uses: Swatinem/rust-cache@v2
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+      - run: task check:linter
+
+  deadcode:
+    name: Unused dependencies (cargo-machete)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # the one rust-toolchain.toml names
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+      - run: task check:deadcode
+
+  security:
+    name: Dependencies (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # the one rust-toolchain.toml names
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+      - run: task check:security
+
+  architecture:
+    name: Architecture (layer boundaries)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # the one rust-toolchain.toml names
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+      - run: task check:architecture
+
+  tests:
+    name: Tests + coverage (nextest, llvm-cov)
+    runs-on: ubuntu-latest
+    services:
+{%- if db == 'postgres' %}
+      db:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: {{ module_name }}
+          POSTGRES_PASSWORD: changeme
+          POSTGRES_DB: {{ db_name }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h localhost" --health-interval 2s --health-timeout 2s --health-retries 30
+{%- elif db == 'mongo' %}
+      db:
+        image: mongo:8
+        env:
+          MONGO_INITDB_ROOT_USERNAME: {{ module_name }}
+          MONGO_INITDB_ROOT_PASSWORD: changeme
+        ports:
+          - 27017:27017
+{%- else %}
+      db:
+        image: amazon/dynamodb-local:latest
+        ports:
+          - 8100:8000
+{%- endif %}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install # the one rust-toolchain.toml names
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest,cargo-llvm-cov
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+      - run: task test:coverage
+{%- if db == 'dynamo' %}
+        env:
+          AWS_ACCESS_KEY_ID: local
+          AWS_SECRET_ACCESS_KEY: local
+{%- endif %}

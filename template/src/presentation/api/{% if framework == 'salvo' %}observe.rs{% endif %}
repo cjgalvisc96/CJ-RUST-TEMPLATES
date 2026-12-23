@@ -1,0 +1,36 @@
+use salvo::prelude::*;
+use tracing::Instrument;
+
+use crate::presentation::api::telemetry::RequestObservation;
+
+/// Middleware: trace and measure the request (`telemetry.rs`).
+pub(super) struct Observe;
+
+#[async_trait]
+impl Handler for Observe {
+    async fn handle(
+        &self,
+        request: &mut Request,
+        depot: &mut Depot,
+        response: &mut Response,
+        next: &mut FlowCtrl,
+    ) {
+        let headers = request.headers();
+        let observation = RequestObservation::start(
+            request.method().as_str(),
+            request.uri().path(),
+            |name| headers.get(name)?.to_str().ok(),
+        );
+        let Some(observation) = observation else {
+            next.call_next(request, depot, response).await;
+            return;
+        };
+        next.call_next(request, depot, response)
+            .instrument(observation.span())
+            .await;
+        // No status and no route: nothing matched the request.
+        let status = response.status_code.unwrap_or(StatusCode::NOT_FOUND);
+        let route = Some(request.matched_path()).filter(|route| !route.is_empty());
+        observation.finish(route, status.as_u16());
+    }
+}

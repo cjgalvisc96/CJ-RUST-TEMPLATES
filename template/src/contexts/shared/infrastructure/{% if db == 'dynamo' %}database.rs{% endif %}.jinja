@@ -1,0 +1,145 @@
+//! DynamoDB persistence (the AWS SDK) and the Unit of Work.
+
+use std::time::Duration;
+
+use aws_config::{BehaviorVersion, Region};
+use aws_sdk_dynamodb::{
+    Client,
+    client::Waiters,
+    error::SdkError,
+    operation::create_table::CreateTableError,
+    types::{AttributeDefinition, BillingMode, KeySchemaElement, KeyType, ScalarAttributeType},
+};
+{%- if observability == 'complete' %}
+use tracing::{Instrument, field::Empty, info_span};
+{%- endif %}
+
+use crate::contexts::shared::domain::errors::DomainError;
+
+const TABLE_CREATION_TIMEOUT: Duration = Duration::from_secs(60);
+
+impl<E, R> From<SdkError<E, R>> for DomainError
+where
+    E: std::error::Error + Send + Sync + 'static,
+    R: std::fmt::Debug + Send + Sync + 'static,
+{
+    fn from(error: SdkError<E, R>) -> Self {
+        Self::unexpected(error)
+    }
+}
+
+#[derive(Clone)]
+pub struct Database {
+    client: Client,
+    table_prefix: String,
+}
+
+impl Database {
+    /// An empty `endpoint_url` is the real AWS endpoint; set it for DynamoDB Local.
+    pub async fn new(region: String, endpoint_url: &str, table_prefix: &str) -> Self {
+        let mut config = aws_config::defaults(BehaviorVersion::latest()).region(Region::new(region));
+        if !endpoint_url.is_empty() {
+            config = config.endpoint_url(endpoint_url);
+        }
+        Self {
+            client: Client::new(&config.load().await),
+            table_prefix: table_prefix.to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The real name of a table: prefixed.
+    #[must_use]
+    pub fn table(&self, name: &str) -> String {
+        format!("{}{name}", self.table_prefix)
+    }
+
+    /// Create the missing tables, each keyed by a string `id` and billed on demand.
+    pub async fn ensure_tables(&self, names: &[&str]) -> Result<(), DomainError> {
+        for name in names {
+            let table = self.table(name);
+            let id = AttributeDefinition::builder()
+                .attribute_name("id")
+                .attribute_type(ScalarAttributeType::S)
+                .build()
+                .map_err(DomainError::unexpected)?;
+            let key = KeySchemaElement::builder()
+                .attribute_name("id")
+                .key_type(KeyType::Hash)
+                .build()
+                .map_err(DomainError::unexpected)?;
+            let created = self
+                .client
+                .create_table()
+                .table_name(&table)
+                .attribute_definitions(id)
+                .key_schema(key)
+                .billing_mode(BillingMode::PayPerRequest)
+                .send()
+                .await;
+            if let Err(error) = created {
+                let exists = error
+                    .as_service_error()
+                    .is_some_and(CreateTableError::is_resource_in_use_exception);
+                if !exists {
+                    return Err(error.into());
+                }
+            }
+            self.client
+                .wait_until_table_exists()
+                .table_name(&table)
+                .wait(TABLE_CREATION_TIMEOUT)
+                .await
+                .map_err(DomainError::unexpected)?;
+        }
+        Ok(())
+    }
+
+    pub async fn ping(&self) -> Result<(), DomainError> {
+        self.client.list_tables().limit(1).send().await?;
+        Ok(())
+    }
+}
+
+/// The boundary of one operation.
+///
+/// DynamoDB writes are atomic per item, which is all a single-aggregate use case needs, so this
+/// only marks the boundary. To change several items atomically, collect the writes and send them
+/// with `transact_write_items` here.
+#[derive(Clone, Default)]
+pub struct UnitOfWork;
+
+impl UnitOfWork {
+    #[allow(clippy::unused_self, reason = "same interface whatever the database")]
+    pub async fn run<T>(
+        &self,
+        operation: impl Future<Output = Result<T, DomainError>>,
+    ) -> Result<T, DomainError> {
+        operation.await
+    }
+}
+{% if observability == 'complete' %}
+/// Run an operation in its own client span, inside the request's trace.
+pub async fn traced<T, E>(
+    name: &'static str,
+    operation: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    let span = info_span!(
+        "database",
+        otel.name = name,
+        otel.kind = "client",
+        otel.status_code = Empty,
+        db.system.name = "aws.dynamodb",
+        db.operation.name = name,
+    );
+    let result = operation.instrument(span.clone()).await;
+    if result.is_err() {
+        span.record("otel.status_code", "ERROR");
+    }
+    result
+}
+{%- endif %}

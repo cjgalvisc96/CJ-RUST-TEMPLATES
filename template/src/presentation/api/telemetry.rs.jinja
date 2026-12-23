@@ -1,0 +1,117 @@
+{%- set complete = observability == 'complete' -%}
+//! One span and one set of HTTP metrics per request — framework-agnostic.
+//!
+//! Each framework's middleware (`observe.rs`) calls [`RequestObservation::start`], runs the
+//! request inside [`RequestObservation::span`] and ends with [`RequestObservation::finish`].
+
+use std::{collections::HashMap, sync::LazyLock, time::Instant};
+
+use opentelemetry::{KeyValue, global, metrics::Histogram, trace::TraceContextExt};
+use tracing::{Span, field::Empty, info_span};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+{%- if complete %}
+
+use crate::presentation::api::metrics;
+{%- endif %}
+
+/// Bounds recommended by the OpenTelemetry semantic conventions, in seconds.
+const DURATION_BOUNDS: [f64; 14] = [
+    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+];
+
+static DURATION: LazyLock<Histogram<f64>> = LazyLock::new(|| {
+    global::meter(env!("CARGO_CRATE_NAME"))
+        .f64_histogram("http.server.request.duration")
+        .with_unit("s")
+        .with_boundaries(DURATION_BOUNDS.to_vec())
+        .build()
+});
+
+/// {{ 'Scrapes and health' if complete else 'Health' }} checks are not traffic: they would only flood the telemetry.
+fn is_ignored(path: &str) -> bool {
+    {{ 'matches!(path, "/health" | metrics::METRICS_PATH)' if complete else 'path == "/health"' }}
+}
+
+/// Clients can send any method; only the known ones may become a label.
+fn known_method(method: &str) -> &'static str {
+    const KNOWN: [&str; 9] = [
+        "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE",
+    ];
+    KNOWN
+        .into_iter()
+        .find(|known| *known == method)
+        .unwrap_or("_OTHER")
+}
+
+pub struct RequestObservation {
+    method: &'static str,
+    started: Instant,
+    span: Span,
+}
+
+impl RequestObservation {
+    /// Start observing a request, or `None` when it is not worth it. `header` reads one of its
+    /// headers: a caller's trace is continued.
+    pub fn start<'a>(
+        method: &str,
+        path: &str,
+        header: impl Fn(&str) -> Option<&'a str>,
+    ) -> Option<Self> {
+        if is_ignored(path) {
+            return None;
+        }
+        let method = known_method(method);
+        let span = info_span!(
+            "request",
+            otel.name = method,
+            otel.kind = "server",
+            otel.status_code = Empty,
+            http.request.method = method,
+            http.response.status_code = Empty,
+            http.route = Empty,
+            url.path = path,
+        );
+        let context: HashMap<String, String> = ["traceparent", "tracestate"]
+            .into_iter()
+            .filter_map(|name| Some((name.to_owned(), header(name)?.to_owned())))
+            .collect();
+        let parent = global::get_text_map_propagator(|propagator| propagator.extract(&context));
+        // Fails only when telemetry is off, and then there is no trace to continue.
+        let _ = span.set_parent(parent);
+        Some(Self {
+            method,
+            started: Instant::now(),
+            span,
+        })
+    }
+
+    #[must_use]
+    pub fn span(&self) -> Span {
+        self.span.clone()
+    }
+
+    /// Record the outcome. `route` is the matched template (`/dummies/{dummy_id}`), never the
+    /// path: ids would create a metric series each.
+    pub fn finish(self, route: Option<&str>, status: u16) {
+        self.span.record("http.response.status_code", i64::from(status));
+        if status >= 500 {
+            self.span.record("otel.status_code", "ERROR");
+        }
+        let mut attributes = vec![
+            KeyValue::new("http.request.method", self.method),
+            KeyValue::new("http.response.status_code", i64::from(status)),
+        ];
+        if let Some(route) = route {
+            self.span.record("http.route", route);
+            // The span has started, so recording `otel.name` would no longer rename it.
+            let name = format!("{} {route}", self.method);
+            self.span.context().span().update_name(name);
+            attributes.push(KeyValue::new("http.route", route.to_owned()));
+        }
+        let elapsed = self.started.elapsed().as_secs_f64();
+        DURATION.record(elapsed, &attributes);
+{%- if complete %}
+        metrics::count_request(self.method, status, elapsed);
+{%- endif %}
+    }
+}

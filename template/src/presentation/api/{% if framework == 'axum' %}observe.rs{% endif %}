@@ -1,0 +1,28 @@
+use axum::{
+    extract::{MatchedPath, Request},
+    middleware::Next,
+    response::Response,
+};
+use tracing::Instrument;
+
+use crate::presentation::api::telemetry::RequestObservation;
+
+/// Middleware: trace and measure the request (`telemetry.rs`).
+pub(super) async fn observe(request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let observation = RequestObservation::start(
+        request.method().as_str(),
+        request.uri().path(),
+        |name| headers.get(name)?.to_str().ok(),
+    );
+    let Some(observation) = observation else {
+        return next.run(request).await;
+    };
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let response = next.run(request).instrument(observation.span()).await;
+    observation.finish(
+        route.as_ref().map(MatchedPath::as_str),
+        response.status().as_u16(),
+    );
+    response
+}

@@ -1,0 +1,108 @@
+# Architecture
+
+The service is a **modular monolith**: one deployable, split into bounded contexts that do
+not reach into each other. Each context has three layers, and dependencies only point inwards.
+
+```mermaid
+flowchart LR
+    P[presentation<br/>{{ framework_title }}] --> A[application<br/>use cases]
+    I[infrastructure<br/>{{ db_title }}] --> A
+    A --> D[domain<br/>entities, ports]
+    I --> D
+```
+
+## Layout
+
+```
+src/
+├── main.rs                # the API binary; bin/ holds the one-shot jobs
+├── platform/              # settings, logging, telemetry, the root container
+├── contexts/
+│   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
+│   └── dummy/             # example bounded context
+│       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)
+│       ├── application/       # dto.rs, commands.rs, queries.rs — one struct per use case
+│       ├── infrastructure/    # the {{ db_title }} repositories
+│       └── container.rs       # binds each port to its adapter
+└── presentation/api/      # {{ framework_title }}: the only place the web framework is used
+```
+
+Each layer is a **folder** with one file per kind of thing (`entities.rs`, `commands.rs`…),
+not one file or folder per type. When a file grows past a few hundred lines, split it by
+aggregate (`entities.rs` → `entities/order.rs`, `entities/invoice.rs`).
+
+## Identifiers
+
+Every aggregate id has the form `<prefix>-<uuid>`, for example `dummy-3f2a9c1e-…`. The prefix
+is set on the aggregate (`impl Entity for Dummy`), so an id says what it identifies. The id of one
+aggregate is rejected where another is expected: by the compiler in code (`EntityId<Dummy>` is its own
+type), and by parsing in input. A malformed id is answered with `422`.
+
+## The rules
+
+| Layer | May import | Must not import |
+|-------|-----------|-----------------|
+| `domain` | the shared domain; `async_trait`, `jiff`, `thiserror`, `uuid` | every other crate, other layers |
+| `application` | `domain`, the contracts; also `tracing` | `infrastructure`, `platform`, every other crate |
+| `infrastructure` | `domain`, `application` | the web framework, `platform` |
+| `platform` | the contexts | the web framework, `presentation` |
+| `presentation` | `application`, `platform` | `domain`, `infrastructure`, the database driver |
+
+`task check:architecture` enforces them: `tests/architecture/main.rs` parses every source file and
+checks each path it mentions. What no rule allows is forbidden, so a new context is covered without
+adding anything. The tests cannot see inside macro calls.
+
+## Contracts between contexts
+
+Bounded contexts never use each other. What one context offers to the others is declared
+as a **contract** in `contexts/shared/contracts/` — the equivalent of a `.proto` file:
+
+```rust
+// contexts/shared/contracts/dummy.rs
+pub struct DummySummary {      // message
+    pub id: String,
+    pub name: String,
+}
+
+#[async_trait]
+pub trait DummyService: Send + Sync {  // service
+    async fn get_dummy(&self, dummy_id: &str) -> Result<Option<DummySummary>, DomainError>;
+}
+```
+
+The owning context implements it (`dummy/application/service.rs`); a consumer depends on the
+contract type only and receives an `Arc<dyn DummyService>` from `platform/container.rs`. Messages carry
+ids and plain values, so a context can change its entities and tables without breaking
+anyone, and moving a context to its own service later means replacing one implementation.
+
+`tests/integration/contracts.rs` shows a consumer wired to the contract, and one running on a fake
+implementation.
+
+## How a request flows
+
+1. A route parses and validates the request (`extract`, `validation.rs`) into a use-case input.
+2. It takes the use case from the container and runs it inside a **Unit of Work**:
+   `container.shared.unit_of_work.run(command)`.
+3. The use case works on the domain entity and talks to the **repository port**.
+4. The container supplied the {{ db_title }} repository behind that port.
+{%- if db == 'postgres' %} It runs its statements on
+   the transaction of the Unit of Work (`current_transaction()`), which commits when the use case
+   succeeds and rolls back when it fails or its request is dropped.
+{%- endif %}
+5. Domain errors are translated to HTTP statuses in one place (`presentation/api/errors.rs`). What
+   an adapter failed with is logged with its causes, and answered as a plain `500`.
+{%- if db == 'postgres' %}
+
+SQL is written as plain queries (`sqlx::query_as`), so building needs no database. The integration
+tests run every one of them against a real PostgreSQL.
+{%- endif %}
+
+## Adding code
+
+- **A use case** — add its input/output to `application/dto.rs` and the struct to
+  `application/commands.rs` or `queries.rs`, add it to the context's `container.rs`, add
+  the route and its tests.
+- **A bounded context** — copy `contexts/dummy`, rename it, declare it in
+  `contexts/mod.rs`, and add its container to `platform/container.rs`.
+
+The `.harness/skills/` folder has step-by-step guides for both.

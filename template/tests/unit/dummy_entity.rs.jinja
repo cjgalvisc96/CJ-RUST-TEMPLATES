@@ -1,0 +1,31 @@
+use {{ module_name }}::contexts::{dummy::domain::entities::Dummy, shared::domain::errors::DomainError};
+
+#[test]
+fn create_trims_the_name_and_records_an_event() {
+    let mut dummy = Dummy::create("  Widget ", "A thing").unwrap();
+    assert_eq!((dummy.name(), dummy.description()), ("Widget", "A thing"));
+    let events = dummy.pull_events();
+    let names: Vec<_> = events.iter().map(|event| event.name()).collect();
+    assert_eq!(names, ["DummyCreated"]);
+    assert!(dummy.pull_events().is_empty(), "pulling leaves none behind");
+}
+
+#[test]
+fn a_blank_name_is_rejected() {
+    for blank in ["", "   "] {
+        let error = Dummy::create(blank, "").unwrap_err();
+        assert!(matches!(error, DomainError::Validation(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn update_changes_only_what_is_given() {
+    let mut dummy = Dummy::create("Widget", "Old").unwrap();
+    dummy.update_details(Some(" Gadget "), None).unwrap();
+    assert_eq!((dummy.name(), dummy.description()), ("Gadget", "Old"));
+    dummy.update_details(None, Some("New")).unwrap();
+    assert_eq!((dummy.name(), dummy.description()), ("Gadget", "New"));
+
+    assert!(dummy.update_details(Some(" "), None).is_err());
+    assert_eq!(dummy.name(), "Gadget", "a rejected change leaves no trace");
+}

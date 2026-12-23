@@ -1,0 +1,134 @@
+[package]
+name = "{{ app_name }}"
+version = "0.1.0"
+edition = "2024"
+rust-version = "{{ rust_minor }}"
+description = "{{ description | replace('\\', '\\\\') | replace('"', '\\"') }}"
+{%- if author_name %}
+authors = ["{{ author_name | replace('\\', '\\\\') | replace('"', '\\"') }}{% if author_email %} <{{ author_email }}>{% endif %}"]
+{%- endif %}
+publish = false
+default-run = "{{ app_name }}-api"
+autobins = false
+
+[lib]
+name = "{{ module_name }}"
+doctest = false
+
+[[bin]]
+name = "{{ app_name }}-api"
+path = "src/main.rs"
+{%- if migrations == 'sqlx' %}
+
+[[bin]]
+name = "{{ app_name }}-migrate"
+path = "src/bin/migrate.rs"
+{%- elif migrations == 'init' %}
+
+[[bin]]
+name = "{{ app_name }}-db-init"
+path = "src/bin/db_init.rs"
+{%- endif %}
+
+[dependencies]
+# Web
+{%- if framework == 'axum' %}
+axum = "0.8"
+tower-http = { version = "0.7", features = ["catch-panic", "cors"] }
+{%- elif framework == 'actix' %}
+actix-cors = "0.7"
+# Without its default features: this API needs no cookies and no compression, and HTTP/2 is a
+# reverse proxy's job. They also bring old `cookie` and `h2` versions with known vulnerabilities.
+actix-web = { version = "4", default-features = false }
+{%- elif framework == 'salvo' %}
+salvo = { version = "1", features = ["affix-state", "catch-panic", "cors"] }
+{%- endif %}
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+utoipa = "6"
+utoipa-swagger-ui = { version = "10", features = ["vendored"] }
+validator = { version = "0.21", features = ["derive"] }
+
+# Database
+{%- if db == 'postgres' %}
+sqlx = { version = "0.9", default-features = false, features = [
+    "derive",
+{%- if migrations == 'sqlx' %}
+    "macros",
+    "migrate",
+{%- endif %}
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-aws-lc-rs",
+] }
+{%- elif db == 'mongo' %}
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+mongodb = "3"
+{%- elif db == 'dynamo' %}
+aws-config = "1"
+aws-sdk-dynamodb = "1"
+{%- endif %}
+
+# Runtime, settings and errors
+anyhow = "1"
+async-trait = "0.1"
+config = { version = "0.15", default-features = false }
+dotenvy = "0.15"
+jiff = "1"
+{%- if db != 'dynamo' %}
+secrecy = { version = "0.10", features = ["serde"] }
+{%- endif %}
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Observability
+opentelemetry = "0.33"
+{%- if observability == 'complete' %}
+opentelemetry-appender-tracing = "0.33"
+{%- endif %}
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", {{ '"logs", ' if observability == 'complete' }}"metrics", "trace"] }
+opentelemetry_sdk = "0.33"
+{%- if observability == 'complete' %}
+prometheus = { version = "0.14", default-features = false }
+{%- endif %}
+tracing = "0.1"
+tracing-opentelemetry = "0.34"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+
+[dev-dependencies]
+{%- if db != 'mongo' %}
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+{%- endif %}
+opentelemetry_sdk = { version = "0.33", features = ["testing"] }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+syn = { version = "3", features = ["full", "visit"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+print_stdout = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# `assert!(x.is_empty())` says what it means.
+assert_is_empty = "allow"
+# One error type (`DomainError`) says what can fail; a section per function would repeat it.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+# Frameworks ask for async signatures, whether or not the body awaits.
+unused_async_trait_impl = "allow"
+
+[profile.dev]
+# Line numbers in backtraces, without the cost of full debug information.
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

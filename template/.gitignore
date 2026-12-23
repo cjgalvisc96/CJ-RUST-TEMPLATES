@@ -1,0 +1,15 @@
+# Rust (Cargo.lock IS committed)
+/target/
+
+# Env / secrets
+.env
+
+# IDE
+.idea/
+*.swp
+
+# OS
+.DS_Store
+
+# Docs build
+site/

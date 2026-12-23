@@ -1,0 +1,46 @@
+{%- set pooled = observability == 'complete' and db == 'postgres' -%}
+//! Entry point of the API (`{{ app_name }}-api`).
+
+use std::{net::TcpListener, sync::Arc};
+
+use tokio::signal::unix::{SignalKind, signal};
+
+use {{ module_name }}::{
+    platform::{config::Settings, container::ApplicationContainer, telemetry::Telemetry},
+    presentation::api::app::serve,
+};
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    let settings = Settings::from_env()?;
+    let telemetry = Telemetry::install(&settings)?;
+    let listener = TcpListener::bind(("0.0.0.0", settings.api_port))?;
+{%- if db == 'postgres' %}
+    let container = Arc::new(ApplicationContainer::new(settings));
+{%- elif db == 'mongo' %}
+    let container = Arc::new(ApplicationContainer::new(settings)?);
+{%- else %}
+    let container = Arc::new(ApplicationContainer::new(settings).await);
+{%- endif %}
+{%- if pooled %}
+    {{ module_name }}::platform::telemetry::observe_pool(container.shared.database.pool());
+{%- endif %}
+
+    // `docker stop` and Kubernetes send SIGTERM, Ctrl-C sends SIGINT: finish what is in flight.
+    let mut terminate = signal(SignalKind::terminate())?;
+    let shutdown = async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    };
+    tracing::info!(address = %listener.local_addr()?, "api.started");
+    serve(listener, Arc::clone(&container), shutdown).await?;
+    tracing::info!("api.stopped");
+{%- if db != 'dynamo' %}
+    container.close().await;
+{%- endif %}
+    telemetry.shutdown();
+    Ok(())
+}

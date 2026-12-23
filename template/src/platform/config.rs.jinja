@@ -1,0 +1,151 @@
+//! Application settings, read from the environment (the binaries load `.env` into it first).
+
+use config::{Config, Environment};
+{% if db == 'mongo' -%}
+use mongodb::options::{ClientOptions, Credential, ServerAddress};
+{% endif -%}
+{% if db != 'dynamo' -%}
+use secrecy::{ExposeSecret, SecretString};
+{% endif -%}
+use serde::Deserialize;
+{%- if db == 'postgres' %}
+use sqlx::postgres::PgConnectOptions;
+{%- endif %}
+
+/// The environment the service runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Owner {
+    Local,
+    Dev,
+    Prod,
+}
+
+impl Owner {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Dev => "dev",
+            Self::Prod => "prod",
+        }
+    }
+}
+
+/// One field per environment variable, in lower case. `Debug` redacts the secrets.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub owner: Owner,
+    pub app_name: String,
+    pub api_port: u16,
+    /// A level (`info`) or `tracing` directives (`info,{{ module_name }}=debug`).
+    pub log_level: String,
+    /// Comma-separated origins, or `*`.
+    pub cors_allow_origins: String,
+{% if db == 'dynamo' %}
+    // Credentials come from the standard AWS chain (environment, profile, role).
+    pub aws_region: String,
+    /// Empty = the real AWS endpoint; set it for DynamoDB Local.
+    pub dynamodb_endpoint_url: String,
+    pub dynamodb_table_prefix: String,
+{%- else %}
+    pub db_host: String,
+    pub db_port: u16,
+    pub db_name: String,
+    pub db_user: String,
+    pub db_password: SecretString,
+{%- endif %}
+{%- if db == 'mongo' %}
+    pub db_auth_source: String,
+{%- endif %}
+{%- if db == 'postgres' %}
+    pub db_pool_max_connections: u32,
+{%- endif %}
+
+    /// Telemetry is exported over OTLP; `OBSERVABILITY_ENABLE=false` turns it off.
+    pub observability_enable: bool,
+    pub otel_exporter_otlp_endpoint: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            owner: Owner::Local,
+            app_name: "{{ app_name }}".to_owned(),
+            api_port: 8000,
+            log_level: "info".to_owned(),
+            cors_allow_origins: "*".to_owned(),
+{%- if db == 'dynamo' %}
+            aws_region: "us-east-1".to_owned(),
+            dynamodb_endpoint_url: String::new(),
+            dynamodb_table_prefix: String::new(),
+{%- else %}
+            db_host: "localhost".to_owned(),
+            db_port: {{ db_port }},
+            db_name: "{{ db_name }}".to_owned(),
+            db_user: "{{ module_name }}".to_owned(),
+            db_password: "changeme".into(),
+{%- endif %}
+{%- if db == 'mongo' %}
+            db_auth_source: "admin".to_owned(),
+{%- endif %}
+{%- if db == 'postgres' %}
+            db_pool_max_connections: 20,
+{%- endif %}
+            observability_enable: true,
+            otel_exporter_otlp_endpoint: "http://localhost:4317".to_owned(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn from_env() -> anyhow::Result<Self> {
+        Self::from_source(Environment::default())
+    }
+
+    /// Unset variables keep their default; a value of the wrong type is an error.
+    pub fn from_source(environment: Environment) -> anyhow::Result<Self> {
+        let config = Config::builder().add_source(environment).build()?;
+        Ok(config.try_deserialize()?)
+    }
+
+    pub fn cors_origins(&self) -> impl Iterator<Item = &str> {
+        self.cors_allow_origins
+            .split(',')
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+    }
+{%- if db == 'postgres' %}
+
+    #[must_use]
+    pub fn database_options(&self) -> PgConnectOptions {
+        PgConnectOptions::new_without_pgpass()
+            .host(&self.db_host)
+            .port(self.db_port)
+            .database(&self.db_name)
+            .username(&self.db_user)
+            .password(self.db_password.expose_secret())
+            .application_name(&self.app_name)
+    }
+{%- elif db == 'mongo' %}
+
+    #[must_use]
+    pub fn database_options(&self) -> ClientOptions {
+        let server = ServerAddress::Tcp {
+            host: self.db_host.clone(),
+            port: Some(self.db_port),
+        };
+        let credential = Credential::builder()
+            .username(self.db_user.clone())
+            .password(self.db_password.expose_secret().to_owned())
+            .source(self.db_auth_source.clone())
+            .build();
+        ClientOptions::builder()
+            .hosts(vec![server])
+            .credential(credential)
+            .app_name(self.app_name.clone())
+            .build()
+    }
+{%- endif %}
+}

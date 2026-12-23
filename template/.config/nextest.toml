@@ -1,0 +1,6 @@
+[profile.default]
+# Flag a test after 30 s and kill it after 2 minutes, so a hang never blocks the gate.
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci]
+fail-fast = false

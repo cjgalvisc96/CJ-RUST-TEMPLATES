@@ -1,0 +1,41 @@
+use opentelemetry::{
+    KeyValue,
+    trace::{SpanId, SpanKind, TracerProvider as _},
+};
+use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
+use tracing::{Instrument, info_span};
+use tracing_subscriber::layer::SubscriberExt;
+
+use {{ module_name }}::presentation::api::telemetry::RequestObservation;
+
+#[tokio::test]
+async fn a_request_is_the_root_span_of_what_happens_in_it() {
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let layer = tracing_opentelemetry::layer().with_tracer(provider.tracer("test"));
+    let _guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+
+    let observation = RequestObservation::start("GET", "/things/1", |_| None).unwrap();
+    async { info_span!("query").in_scope(|| ()) }
+        .instrument(observation.span())
+        .await;
+    observation.finish(Some("/things/{id}"), 200);
+
+    let spans = exporter.get_finished_spans().unwrap();
+    let [query, request] = spans.as_slice() else {
+        panic!("two spans, not {}", spans.len());
+    };
+    assert_eq!(request.name, "GET /things/{id}");
+    assert_eq!(request.span_kind, SpanKind::Server);
+    assert_eq!(request.parent_span_id, SpanId::INVALID);
+    let status = KeyValue::new("http.response.status_code", 200);
+    assert!(request.attributes.contains(&status));
+    assert_eq!(query.parent_span_id, request.span_context.span_id());
+}
+
+#[test]
+fn health_checks_are_not_observed() {
+    assert!(RequestObservation::start("GET", "/health", |_| None).is_none());
+}

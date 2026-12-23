@@ -1,0 +1,249 @@
+//! End-to-end: real HTTP requests, through the whole application, onto the test database.
+
+use std::sync::Arc;
+
+use reqwest::{Response, StatusCode};
+use serde_json::{Value, json};
+
+use {{ module_name }}::{
+    contexts::dummy::domain::entities::DummyId,
+    platform::{config::Settings, container::ApplicationContainer},
+};
+
+use crate::support::{Api, settings, with_api, with_container};
+
+const DUMMIES: &str = "/api/v1/dummies";
+
+async fn on_api(test: impl AsyncFnOnce(Api)) {
+    with_container(async |container| with_api(container, test).await).await;
+}
+
+impl Api {
+    async fn get(&self, path: &str) -> Response {
+        self.http.get(self.url(path)).send().await.unwrap()
+    }
+
+    async fn post(&self, path: &str, body: &Value) -> Response {
+        let request = self.http.post(self.url(path)).json(body);
+        request.send().await.unwrap()
+    }
+
+    async fn patch(&self, path: &str, body: &Value) -> Response {
+        let request = self.http.patch(self.url(path)).json(body);
+        request.send().await.unwrap()
+    }
+
+    async fn delete(&self, path: &str) -> Response {
+        self.http.delete(self.url(path)).send().await.unwrap()
+    }
+}
+
+/// Assert the status and return the JSON body.
+async fn json_of(response: Response, status: StatusCode) -> Value {
+    let actual = response.status();
+    let body = response.text().await.unwrap();
+    assert_eq!(actual, status, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn health_and_root() {
+    on_api(async |api| {
+        let health = json_of(api.get("/health").await, StatusCode::OK).await;
+        assert_eq!(health, json!({"status": "ok", "checks": {"database": "ok"}}));
+        let root = json_of(api.get("/").await, StatusCode::OK).await;
+        assert_eq!(root["service"], settings().app_name);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn health_reports_a_database_that_is_down() {
+    let unreachable = Settings {
+{%- if db == 'dynamo' %}
+        dynamodb_endpoint_url: "http://127.0.0.1:1".to_owned(),
+{%- else %}
+        db_host: "127.0.0.1".to_owned(),
+        db_port: 1,
+{%- endif %}
+        ..settings()
+    };
+{%- if db == 'postgres' %}
+    let container = Arc::new(ApplicationContainer::new(unreachable));
+{%- elif db == 'mongo' %}
+    let container = Arc::new(ApplicationContainer::new(unreachable).unwrap());
+{%- else %}
+    let container = Arc::new(ApplicationContainer::new(unreachable).await);
+{%- endif %}
+    with_api(container, async |api| {
+        let health = api.get("/health").await;
+        let health = json_of(health, StatusCode::SERVICE_UNAVAILABLE).await;
+        assert_eq!(health["status"], "degraded");
+        assert_eq!(health["checks"]["database"], "error");
+
+        // The cause stays in the logs.
+        let failed = json_of(api.get(DUMMIES).await, StatusCode::INTERNAL_SERVER_ERROR).await;
+        let expected = json!({"error": "internal_error", "detail": "Internal server error"});
+        assert_eq!(failed, expected);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn dummy_crud_round_trip() {
+    on_api(async |api| {
+        let body = json!({"name": "Widget", "description": "A thing"});
+        let created = json_of(api.post(DUMMIES, &body).await, StatusCode::CREATED).await;
+        assert_eq!(created["name"], "Widget");
+        assert_eq!(created["description"], "A thing");
+        let url = format!("{DUMMIES}/{}", created["id"].as_str().unwrap());
+
+        assert_eq!(json_of(api.get(&url).await, StatusCode::OK).await, created);
+
+        let updated = api.patch(&url, &json!({"name": "Gadget"})).await;
+        let updated = json_of(updated, StatusCode::OK).await;
+        assert_eq!(updated["name"], "Gadget");
+        assert_eq!(updated["description"], "A thing");
+
+        assert_eq!(api.delete(&url).await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(api.get(&url).await.status(), StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn listing_is_paginated() {
+    on_api(async |api| {
+        for name in ["A", "B", "C"] {
+            let created = api.post(DUMMIES, &json!({"name": name})).await;
+            assert_eq!(created.status(), StatusCode::CREATED);
+        }
+        let page = api.get(&format!("{DUMMIES}?limit=2&offset=1")).await;
+        let page = json_of(page, StatusCode::OK).await;
+        assert_eq!(
+            [&page["total"], &page["limit"], &page["offset"]],
+            [&json!(3), &json!(2), &json!(1)]
+        );
+        let items = page["items"].as_array().unwrap();
+        let names: Vec<_> = items.iter().map(|item| &item["name"]).collect();
+        assert_eq!(names, ["B", "C"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn domain_errors_become_http_errors() {
+    on_api(async |api| {
+        let missing = format!("{DUMMIES}/{}", DummyId::generate());
+        let not_found = json_of(api.get(&missing).await, StatusCode::NOT_FOUND).await;
+        assert_eq!(not_found["error"], "not_found");
+        let patched = api.patch(&missing, &json!({"name": "x"})).await;
+        assert_eq!(patched.status(), StatusCode::NOT_FOUND);
+        assert_eq!(api.delete(&missing).await.status(), StatusCode::NOT_FOUND);
+
+        let invalid = [
+            api.get(&format!("{DUMMIES}/not-an-id")).await,
+            api.get(&format!("{DUMMIES}?limit=0")).await,
+            api.post(DUMMIES, &json!({})).await,
+            // Passes the request's validation but breaks the domain's rule.
+            api.post(DUMMIES, &json!({"name": "   "})).await,
+        ];
+        for response in invalid {
+            let body = json_of(response, StatusCode::UNPROCESSABLE_ENTITY).await;
+            assert_eq!(body["error"], "validation_error");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_api_is_documented() {
+    on_api(async |api| {
+        let document = json_of(api.get("/openapi.json").await, StatusCode::OK).await;
+        for (path, methods) in [
+            ("/health", vec!["get"]),
+            (DUMMIES, vec!["get", "post"]),
+            ("/api/v1/dummies/{dummy_id}", vec!["get", "patch", "delete"]),
+        ] {
+            for method in methods {
+                assert!(document["paths"][path][method].is_object(), "{method} {path}");
+            }
+        }
+        // `/docs` redirects to `/docs/`, where the page finds its files.
+        let page = api.get("/docs").await;
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.url().path(), "/docs/");
+        assert!(page.text().await.unwrap().contains("swagger-ui"));
+        let script = api.get("/docs/swagger-initializer.js").await;
+        assert!(script.text().await.unwrap().contains("/openapi.json"));
+        let missing = api.get("/docs/missing.js").await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_the_allowed_origins_may_call_from_a_browser() {
+    let preflight = async |api: &Api, origin: &str| {
+        let request = api
+            .http
+            .request(reqwest::Method::OPTIONS, api.url(DUMMIES))
+            .header("origin", origin)
+            .header("access-control-request-method", "POST");
+        let response = request.send().await.unwrap();
+        let allowed = response.headers().get("access-control-allow-origin");
+        allowed.map(|value| value.to_str().unwrap().to_owned())
+    };
+    let container = async |origins: &str| {
+        let settings = Settings {
+            cors_allow_origins: origins.to_owned(),
+            ..settings()
+        };
+{%- if db == 'postgres' %}
+        Arc::new(ApplicationContainer::new(settings))
+{%- elif db == 'mongo' %}
+        Arc::new(ApplicationContainer::new(settings).unwrap())
+{%- else %}
+        Arc::new(ApplicationContainer::new(settings).await)
+{%- endif %}
+    };
+    with_api(container("http://a.test, http://b.test").await, async |api| {
+        let allowed = preflight(&api, "http://b.test").await;
+        assert_eq!(allowed.as_deref(), Some("http://b.test"));
+        assert_eq!(preflight(&api, "http://evil.test").await, None);
+    })
+    .await;
+    with_api(container("*").await, async |api| {
+        let allowed = preflight(&api, "http://any.test").await;
+        assert_eq!(allowed.as_deref(), Some("*"));
+    })
+    .await;
+}
+{%- if observability == 'complete' %}
+
+#[tokio::test]
+async fn requests_are_counted_by_method_and_status() {
+    on_api(async |api| {
+        let created = api.post(DUMMIES, &json!({"name": "Widget"})).await;
+        assert_eq!(created.status(), StatusCode::CREATED);
+        assert_eq!(api.get("/nowhere").await.status(), StatusCode::NOT_FOUND);
+        // Neither health checks nor scrapes are traffic, whatever their method.
+        api.patch("/health", &json!({})).await;
+        api.patch("/metrics", &json!({})).await;
+
+        let scrape = api.get("/metrics").await;
+        let content_type = scrape.headers()["content-type"].to_str().unwrap();
+        assert!(content_type.starts_with("text/plain"), "{content_type}");
+        let metrics = scrape.text().await.unwrap();
+        for expected in [
+            r#"http_requests_total{method="POST",status="201"}"#,
+            r#"http_requests_total{method="GET",status="404"}"#,
+            r#"http_request_duration_seconds_count{method="POST"}"#,
+        ] {
+            assert!(metrics.contains(expected), "{expected} not in:\n{metrics}");
+        }
+        assert!(!metrics.contains(r#"status="405""#), "{metrics}");
+    })
+    .await;
+}
+{%- endif %}

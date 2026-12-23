@@ -1,0 +1,133 @@
+use salvo::prelude::*;
+
+use crate::presentation::api::{
+    app::container,
+    error_handlers::ApiError,
+    errors::ErrorBody,
+    extract::{valid_json, valid_query},
+    pagination::{PageQuery, PageResponse},
+    v1::dummy::serializers::{CreateDummyRequest, DummyResponse, UpdateDummyRequest},
+};
+
+pub(in crate::presentation::api) fn router() -> Router {
+    Router::with_path("dummies")
+        .get(list_dummies)
+        .post(create_dummy)
+        .push(
+            Router::with_path("{dummy_id}")
+                .get(get_dummy)
+                .patch(update_dummy)
+                .delete(delete_dummy),
+        )
+}
+
+/// The `{dummy_id}` of the route.
+fn dummy_id(request: &Request) -> String {
+    request.param("dummy_id").unwrap_or_default()
+}
+
+/// Create a dummy
+#[utoipa::path(post, path = "/api/v1/dummies", tag = "dummies",
+    request_body = CreateDummyRequest,
+    responses((status = 201, body = DummyResponse), (status = 422, body = ErrorBody)),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn create_dummy(
+    request: &mut Request,
+    depot: &mut Depot,
+    response: &mut Response,
+) -> Result<Json<DummyResponse>, ApiError> {
+    let payload: CreateDummyRequest = valid_json(request).await?;
+    let container = container(depot)?;
+    let command = container.dummy.create_dummy.execute(payload.into());
+    let dummy = container.shared.unit_of_work.run(command).await?;
+    response.status_code(StatusCode::CREATED);
+    Ok(Json(dummy.into()))
+}
+
+/// List dummies (paginated)
+#[utoipa::path(get, path = "/api/v1/dummies", tag = "dummies",
+    params(PageQuery),
+    responses((status = 200, body = PageResponse<DummyResponse>), (status = 422, body = ErrorBody)),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn list_dummies(
+    request: &mut Request,
+    depot: &mut Depot,
+) -> Result<Json<PageResponse<DummyResponse>>, ApiError> {
+    let page: PageQuery = valid_query(request)?;
+    let container = container(depot)?;
+    let query = container.dummy.list_dummies.execute(page.limit, page.offset);
+    let page = container.shared.unit_of_work.run(query).await?;
+    Ok(Json(PageResponse::from_page(page)))
+}
+
+/// Get one dummy
+#[utoipa::path(get, path = "/api/v1/dummies/{dummy_id}", tag = "dummies",
+    params(("dummy_id" = String, Path)),
+    responses(
+        (status = 200, body = DummyResponse),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn get_dummy(
+    request: &mut Request,
+    depot: &mut Depot,
+) -> Result<Json<DummyResponse>, ApiError> {
+    let dummy_id = dummy_id(request);
+    let container = container(depot)?;
+    let query = container.dummy.get_dummy.execute(&dummy_id);
+    let dummy = container.shared.unit_of_work.run(query).await?;
+    Ok(Json(dummy.into()))
+}
+
+/// Update a dummy
+#[utoipa::path(patch, path = "/api/v1/dummies/{dummy_id}", tag = "dummies",
+    params(("dummy_id" = String, Path)),
+    request_body = UpdateDummyRequest,
+    responses(
+        (status = 200, body = DummyResponse),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn update_dummy(
+    request: &mut Request,
+    depot: &mut Depot,
+) -> Result<Json<DummyResponse>, ApiError> {
+    let dummy_id = dummy_id(request);
+    let payload: UpdateDummyRequest = valid_json(request).await?;
+    let container = container(depot)?;
+    let command = container
+        .dummy
+        .update_dummy
+        .execute(&dummy_id, payload.into());
+    let dummy = container.shared.unit_of_work.run(command).await?;
+    Ok(Json(dummy.into()))
+}
+
+/// Soft-delete a dummy
+#[utoipa::path(delete, path = "/api/v1/dummies/{dummy_id}", tag = "dummies",
+    params(("dummy_id" = String, Path)),
+    responses(
+        (status = 204),
+        (status = 404, body = ErrorBody),
+        (status = 422, body = ErrorBody),
+    ),
+)]
+#[handler]
+pub(in crate::presentation::api) async fn delete_dummy(
+    request: &mut Request,
+    depot: &mut Depot,
+    response: &mut Response,
+) -> Result<(), ApiError> {
+    let dummy_id = dummy_id(request);
+    let container = container(depot)?;
+    let command = container.dummy.delete_dummy.execute(&dummy_id);
+    container.shared.unit_of_work.run(command).await?;
+    response.status_code(StatusCode::NO_CONTENT);
+    Ok(())
+}

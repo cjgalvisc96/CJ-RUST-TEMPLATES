@@ -1,0 +1,155 @@
+//! Gives every test {{ 'its own tables' if db == 'dynamo' else 'its own database' }}, and the API on a real port.
+
+use std::{net::TcpListener, panic::AssertUnwindSafe, sync::Arc, thread};
+
+use futures_util::FutureExt;
+use tokio::sync::oneshot;
+use uuid::Uuid;
+
+use {{ module_name }}::{
+{%- if db == 'dynamo' %}
+    contexts::dummy::infrastructure::repositories::DUMMIES_TABLE,
+{%- endif %}
+    platform::{config::Settings, container::ApplicationContainer},
+    presentation::api::app::serve,
+};
+
+/// The settings the application uses: the environment, then `.env`.
+pub(crate) fn settings() -> Settings {
+    dotenvy::dotenv().ok();
+    Settings::from_env().unwrap()
+}
+{% if db == 'postgres' %}
+/// Run `test` on a throwaway, migrated database, which is dropped even when the test fails.
+pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
+    let admin = ApplicationContainer::new(settings());
+    let name = format!("test_{}", Uuid::new_v4().simple());
+    execute(&admin, format!("CREATE DATABASE {name}")).await;
+
+    let container = Arc::new(ApplicationContainer::new(Settings {
+        db_name: name.clone(),
+        ..settings()
+    }));
+    let outcome = AssertUnwindSafe(async {
+        migrate(&container).await;
+        test(Arc::clone(&container)).await;
+    })
+    .catch_unwind()
+    .await;
+
+    container.close().await;
+    execute(&admin, format!("DROP DATABASE {name} WITH (FORCE)")).await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+async fn execute(container: &ApplicationContainer, statement: String) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+        .execute(container.shared.database.pool())
+        .await
+        .expect("PostgreSQL is not reachable — task test:db starts it");
+}
+{% if migrations == 'sqlx' %}
+async fn migrate(container: &ApplicationContainer) {
+    {{ module_name }}::contexts::shared::infrastructure::database::MIGRATOR
+        .run(container.shared.database.pool())
+        .await
+        .unwrap();
+}
+{%- else %}
+/// Apply the versioned files Atlas applies in a deployment, in the same order.
+async fn migrate(container: &ApplicationContainer) {
+    let mut files: Vec<_> = std::fs::read_dir("migrations/versions")
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sql"))
+        .collect();
+    files.sort();
+    for file in files {
+        execute(container, std::fs::read_to_string(file).unwrap()).await;
+    }
+}
+{%- endif %}
+{%- elif db == 'mongo' %}
+/// Run `test` on a throwaway database, which is dropped even when the test fails.
+pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
+    let container = Arc::new(
+        ApplicationContainer::new(Settings {
+            db_name: format!("test_{}", Uuid::new_v4().simple()),
+            ..settings()
+        })
+        .unwrap(),
+    );
+    let outcome = AssertUnwindSafe(test(Arc::clone(&container)))
+        .catch_unwind()
+        .await;
+
+    let dropped = container.shared.database.drop_database().await;
+    container.close().await;
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+    dropped.expect("MongoDB is not reachable — task test:db starts it");
+}
+{%- else %}
+/// Run `test` on its own tables, behind a unique prefix. Never on AWS: without
+/// `DYNAMODB_ENDPOINT_URL` it falls back to the local endpoint.
+pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
+    let mut settings = settings();
+    if settings.dynamodb_endpoint_url.is_empty() {
+        settings.dynamodb_endpoint_url = "http://localhost:8100".to_owned();
+    }
+    settings.dynamodb_table_prefix = format!("test-{}-", Uuid::new_v4());
+    let container = Arc::new(ApplicationContainer::new(settings).await);
+    container
+        .ensure_tables()
+        .await
+        .expect("DynamoDB Local is not reachable — task test:db starts it");
+    let outcome = AssertUnwindSafe(test(Arc::clone(&container)))
+        .catch_unwind()
+        .await;
+
+    let database = &container.shared.database;
+    let table = database.table(DUMMIES_TABLE);
+    let delete = database.client().delete_table().table_name(table);
+    delete.send().await.unwrap();
+    if let Err(panic) = outcome {
+        std::panic::resume_unwind(panic);
+    }
+}
+{%- endif %}
+
+/// A client of the API under test.
+pub(crate) struct Api {
+    pub(crate) http: reqwest::Client,
+    base: String,
+}
+
+impl Api {
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base)
+    }
+}
+
+/// Serve the API of `container` on a free port while `test` runs, then shut it down.
+pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl AsyncFnOnce(Api)) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = oneshot::channel::<()>();
+    let server = thread::spawn(move || {
+        let shutdown = async { drop(stopped.await) };
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(serve(listener, container, shutdown))
+    });
+    test(Api {
+        http: reqwest::Client::new(),
+        base,
+    })
+    .await;
+    stop.send(()).unwrap();
+    tokio::task::spawn_blocking(move || server.join().unwrap().unwrap())
+        .await
+        .unwrap();
+}

@@ -1,0 +1,113 @@
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
+
+use config::Environment;
+use tracing_subscriber::layer::SubscriberExt;
+
+use {{ module_name }}::platform::{
+    config::{Owner, Settings},
+    logging::json_layer,
+};
+
+fn settings(variables: &[(&str, &str)]) -> anyhow::Result<Settings> {
+    let variables = variables
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    Settings::from_source(Environment::default().source(Some(variables)))
+}
+
+#[test]
+fn unset_variables_keep_their_default() {
+    let settings = settings(&[]).unwrap();
+    assert_eq!(settings.owner, Owner::Local);
+    assert_eq!(settings.app_name, "{{ app_name }}");
+    assert!(settings.observability_enable);
+}
+
+#[test]
+fn variables_are_read_with_their_type() {
+    let settings = settings(&[
+        ("OWNER", "prod"),
+        ("API_PORT", "9000"),
+        ("OBSERVABILITY_ENABLE", "false"),
+        ("CORS_ALLOW_ORIGINS", "http://a, http://b,"),
+    ])
+    .unwrap();
+    assert_eq!(settings.owner.as_str(), "prod");
+    assert_eq!(settings.api_port, 9000);
+    assert!(!settings.observability_enable);
+    let origins: Vec<_> = settings.cors_origins().collect();
+    assert_eq!(origins, ["http://a", "http://b"]);
+}
+
+#[test]
+fn a_wrong_value_is_an_error() {
+    assert!(settings(&[("OWNER", "staging")]).is_err());
+    assert!(settings(&[("API_PORT", "many")]).is_err());
+}
+{%- if db != 'dynamo' %}
+
+#[test]
+fn a_password_is_kept_as_written_and_never_printed() {
+    use secrecy::ExposeSecret;
+
+    // It looks like a number: it must not be read as one.
+    let settings = settings(&[("DB_PASSWORD", "007")]).unwrap();
+    assert_eq!(settings.db_password.expose_secret(), "007");
+    assert!(!format!("{settings:?}").contains("007"));
+}
+{%- endif %}
+
+#[derive(Clone, Default)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Buffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What `scope` logs, a line per event.
+fn logged(directives: &str, scope: impl FnOnce()) -> Vec<String> {
+    let buffer = Buffer::default();
+    let writer = buffer.clone();
+    let layer = json_layer(directives, move || writer.clone());
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(layer), scope);
+    let output = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+    output.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn asking_whether_a_level_is_enabled_does_not_lose_the_next_event() {
+    let library = tracing::subscriber::with_default(tracing_subscriber::registry(), || {
+        tracing::debug_span!(target: "library", "query").metadata()
+    });
+    let library = library.unwrap();
+    let lines = logged("info", || {
+        for _ in 0..3 {
+            tracing::info!("kept");
+            tracing::dispatcher::get_default(|subscriber| subscriber.enabled(library));
+        }
+    });
+    assert_eq!(lines.len(), 3);
+}
+
+#[test]
+fn logs_are_json_filtered_by_level() {
+    let lines = logged("warn", || {
+        tracing::info!("hidden");
+        tracing::warn!(dummy_id = "42", "shown");
+    });
+    assert_eq!(lines.len(), 1);
+    let line: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(line["level"], "WARN");
+    assert_eq!(line["message"], "shown");
+    assert_eq!(line["dummy_id"], "42");
+}

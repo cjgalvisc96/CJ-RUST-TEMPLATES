@@ -1,0 +1,162 @@
+{%- set complete = observability == 'complete' -%}
+{%- set pooled = complete and db == 'postgres' -%}
+//! OpenTelemetry: traces{{ ', metrics and logs' if complete else ' and metrics' }} over OTLP — on unless `OBSERVABILITY_ENABLE=false`.
+
+use opentelemetry::{KeyValue, global, trace::TracerProvider as _};
+{%- if complete %}
+use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
+{%- endif %}
+use opentelemetry_otlp::{ {{- 'LogExporter, ' if complete }}MetricExporter, SpanExporter, WithExportConfig};
+use opentelemetry_sdk::{
+    Resource,
+{%- if complete %}
+    logs::SdkLoggerProvider,
+{%- endif %}
+    metrics::SdkMeterProvider, propagation::TraceContextPropagator, trace::SdkTracerProvider,
+};
+{%- if pooled %}
+use sqlx::PgPool;
+{%- endif %}
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
+
+use crate::platform::{config::Settings, logging::json_layer};
+
+/// The crate's own spans{{ ' and events' if complete }}: what libraries record stays out of the telemetry.
+fn own_code() -> Targets {
+    Targets::new().with_target(env!("CARGO_CRATE_NAME"), LevelFilter::INFO)
+}
+
+/// Owns the exporters; keep it until the process ends, then call [`Telemetry::shutdown`].
+pub struct Telemetry {
+    providers: Option<Providers>,
+}
+
+struct Providers {
+    traces: SdkTracerProvider,
+    metrics: SdkMeterProvider,
+{%- if complete %}
+    logs: SdkLoggerProvider,
+{%- endif %}
+}
+
+impl Telemetry {
+    /// Install the global subscriber: JSON logs on stdout, plus the OTLP exporters when enabled.
+    pub fn install(settings: &Settings) -> anyhow::Result<Self> {
+        let providers = settings
+            .observability_enable
+            .then(|| Providers::new(settings))
+            .transpose()?;
+        let traces = providers.as_ref().map(|providers| {
+            let tracer = providers.traces.tracer(env!("CARGO_CRATE_NAME"));
+            tracing_opentelemetry::layer()
+                .with_tracer(tracer)
+                .with_filter(own_code())
+        });
+{%- if complete %}
+        let logs = providers.as_ref().map(|providers| {
+            OpenTelemetryTracingBridge::new(&providers.logs).with_filter(own_code())
+        });
+{%- endif %}
+        tracing_subscriber::registry()
+            .with(json_layer(&settings.log_level, std::io::stdout))
+            .with(traces)
+{%- if complete %}
+            .with(logs)
+{%- endif %}
+            .try_init()?;
+        Ok(Self { providers })
+    }
+
+    /// Send what is still buffered.
+    pub fn shutdown(self) {
+        let Some(providers) = self.providers else {
+            return;
+        };
+        let results = [
+            providers.traces.shutdown(),
+            providers.metrics.shutdown(),
+{%- if complete %}
+            providers.logs.shutdown(),
+{%- endif %}
+        ];
+        for error in results.into_iter().filter_map(Result::err) {
+            tracing::warn!(%error, "telemetry.shutdown_failed");
+        }
+    }
+}
+
+impl Providers {
+    fn new(settings: &Settings) -> anyhow::Result<Self> {
+        let endpoint = &settings.otel_exporter_otlp_endpoint;
+        let resource = Resource::builder()
+            .with_service_name(settings.app_name.clone())
+            .with_attribute(KeyValue::new(
+                "deployment.environment",
+                settings.owner.as_str(),
+            ))
+            .build();
+
+        let exporter = SpanExporter::builder()
+            .with_tonic()
+            .with_endpoint(endpoint)
+            .build()?;
+        let traces = SdkTracerProvider::builder()
+            .with_resource(resource.clone())
+            .with_batch_exporter(exporter)
+            .build();
+
+        let exporter = MetricExporter::builder()
+            .with_tonic()
+            .with_endpoint(endpoint)
+            .build()?;
+        let metrics = SdkMeterProvider::builder()
+            .with_resource(resource{{ '.clone()' if complete }})
+            .with_periodic_exporter(exporter)
+            .build();
+{%- if complete %}
+
+        let exporter = LogExporter::builder()
+            .with_tonic()
+            .with_endpoint(endpoint)
+            .build()?;
+        let logs = SdkLoggerProvider::builder()
+            .with_resource(resource)
+            .with_batch_exporter(exporter)
+            .build();
+{%- endif %}
+
+        global::set_text_map_propagator(TraceContextPropagator::new());
+        global::set_meter_provider(metrics.clone());
+        Ok(Self {
+            traces,
+            metrics,
+{%- if complete %}
+            logs,
+{%- endif %}
+        })
+    }
+}
+{%- if pooled %}
+
+/// Report the connections in use and idle, and the pool's limit.
+pub fn observe_pool(pool: &PgPool) {
+    let meter = global::meter(env!("CARGO_CRATE_NAME"));
+    let limit = u64::from(pool.options().get_max_connections());
+    meter
+        .u64_observable_gauge("db.client.connections.max")
+        .with_callback(move |gauge| gauge.observe(limit, &[]))
+        .build();
+    let pool = pool.clone();
+    meter
+        .u64_observable_gauge("db.client.connection.count")
+        .with_callback(move |gauge| {
+            let idle = pool.num_idle() as u64;
+            let used = u64::from(pool.size()).saturating_sub(idle);
+            for (state, count) in [("used", used), ("idle", idle)] {
+                gauge.observe(count, &[KeyValue::new("db.client.connection.state", state)]);
+            }
+        })
+        .build();
+}
+{%- endif %}

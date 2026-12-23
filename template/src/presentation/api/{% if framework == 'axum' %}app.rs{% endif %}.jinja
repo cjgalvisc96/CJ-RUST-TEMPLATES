@@ -1,0 +1,114 @@
+//! The axum application: every route and middleware.
+
+use std::{io, net::TcpListener, sync::Arc};
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
+    middleware::from_fn,
+    response::{IntoResponse, Redirect, Response},
+    routing::get,
+};
+use serde_json::{Value, json};
+use tower_http::{
+    catch_panic::CatchPanicLayer,
+    cors::{AllowOrigin, Any, CorsLayer},
+};
+use utoipa::OpenApi;
+
+use crate::{
+    platform::{config::Settings, container::ApplicationContainer},
+    presentation::api::{
+        docs::{ApiDoc, DOCS_PATH, OPENAPI_PATH, swagger_file},
+        health::{Health, check_health},
+{%- if observability == 'complete' %}
+        metrics,
+{%- endif %}
+        observe::observe,
+        v1,
+    },
+};
+
+/// Shared by every handler.
+pub(super) type AppState = Arc<ApplicationContainer>;
+
+/// Serve the API until `shutdown` resolves, then finish the requests in flight.
+pub async fn serve(
+    listener: TcpListener,
+    container: Arc<ApplicationContainer>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    axum::serve(listener, router(container))
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
+fn router(container: AppState) -> Router {
+    Router::new()
+        .route("/", get(root))
+        .route("/health", get(health))
+{%- if observability == 'complete' %}
+        .route(
+            metrics::METRICS_PATH,
+            get(|| async { ([(CONTENT_TYPE, metrics::CONTENT_TYPE)], metrics::render()) }),
+        )
+{%- endif %}
+        .route(OPENAPI_PATH, get(|| async { Json(ApiDoc::openapi()) }))
+        .route("/docs", get(|| async { Redirect::permanent(DOCS_PATH) }))
+        .route(DOCS_PATH, get(|| async { swagger("") }))
+        .route(
+            "/docs/{*file}",
+            get(|Path(file): Path<String>| async move { swagger(&file) }),
+        )
+        .nest("/api/v1/dummies", v1::dummy::routes::router())
+        .layer(cors(&container.settings))
+        .layer(CatchPanicLayer::new())
+        // Outermost, so it sees the final status of every request.
+        .layer(from_fn(observe))
+        .with_state(container)
+}
+
+fn cors(settings: &Settings) -> CorsLayer {
+    let origins: Vec<HeaderValue> = settings
+        .cors_origins()
+        .filter_map(|origin| origin.parse().ok())
+        .collect();
+    let allowed = if origins.iter().any(|origin| origin == "*") {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::list(origins)
+    };
+    CorsLayer::new()
+        .allow_origin(allowed)
+        .allow_methods(Any)
+        .allow_headers(Any)
+}
+
+async fn root(State(container): State<AppState>) -> Json<Value> {
+    Json(json!({"service": container.settings.app_name, "docs": DOCS_PATH}))
+}
+
+/// Liveness and database check
+#[utoipa::path(get, path = "/health", tag = "meta", responses(
+    (status = 200, body = Health),
+    (status = 503, body = Health, description = "A dependency is down"),
+))]
+pub(super) async fn health(State(container): State<AppState>) -> (StatusCode, Json<Health>) {
+    let (status, body) = check_health(&container).await;
+    (
+        StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+        Json(body),
+    )
+}
+
+fn swagger(file: &str) -> Response {
+    match swagger_file(file) {
+        Some((content_type, contents)) => {
+            ([(CONTENT_TYPE, content_type)], contents).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}

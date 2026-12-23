@@ -1,0 +1,69 @@
+use std::{
+    any::Any,
+    sync::{Arc, Mutex},
+};
+
+use async_trait::async_trait;
+
+use {{ module_name }}::contexts::{
+    dummy::domain::events::DummyCreated,
+    shared::{
+        domain::{
+            errors::DomainError,
+            events::{DomainEvent, EventMetadata, EventPublisher},
+        },
+        infrastructure::event_bus::{EventHandler, InMemoryEventPublisher},
+    },
+};
+
+fn created(name: &str) -> Box<dyn DomainEvent> {
+    Box::new(DummyCreated {
+        metadata: EventMetadata::now(),
+        dummy_id: "dummy-1".to_owned(),
+        dummy_name: name.to_owned(),
+    })
+}
+
+/// Remembers the names it saw, and fails on `"bad"`.
+#[derive(Default)]
+struct Recorder(Mutex<Vec<String>>);
+
+#[async_trait]
+impl EventHandler for Recorder {
+    async fn handle(&self, event: &dyn DomainEvent) -> Result<(), DomainError> {
+        let event: &dyn Any = event;
+        let name = &event.downcast_ref::<DummyCreated>().unwrap().dummy_name;
+        if name == "bad" {
+            return Err(DomainError::Conflict("bad event".to_owned()));
+        }
+        self.0.lock().unwrap().push(name.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn subscribers_receive_the_events_they_asked_for() {
+    let (subscribed, other) = (Arc::new(Recorder::default()), Arc::new(Recorder::default()));
+    let bus = InMemoryEventPublisher::default()
+        .subscribe("DummyCreated", subscribed.clone())
+        .subscribe("SomethingElse", other.clone());
+    bus.publish_all(vec![created("a"), created("b")])
+        .await
+        .unwrap();
+    assert_eq!(*subscribed.0.lock().unwrap(), ["a", "b"]);
+    assert!(other.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failing_subscriber_fails_the_operation() {
+    let bus = InMemoryEventPublisher::default()
+        .subscribe("DummyCreated", Arc::new(Recorder::default()));
+    let error = bus.publish_all(vec![created("bad")]).await.unwrap_err();
+    assert!(matches!(error, DomainError::Conflict(_)));
+}
+
+#[test]
+fn every_event_has_its_own_identity() {
+    let (first, second) = (created("a"), created("a"));
+    assert_ne!(first.metadata().event_id, second.metadata().event_id);
+}

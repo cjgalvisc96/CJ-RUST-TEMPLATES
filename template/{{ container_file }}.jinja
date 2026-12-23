@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+
+FROM docker.io/library/rust:{{ rust_version }}-slim AS base
+WORKDIR /app
+
+# --- Dev: hot reload for local development ----------------------------------
+FROM base AS dev
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -sSfL "https://github.com/cargo-bins/cargo-binstall/releases/latest/download/cargo-binstall-$(uname -m)-unknown-linux-musl.tgz" \
+    | tar xz -C /usr/local/cargo/bin \
+    && cargo binstall --no-confirm --disable-telemetry watchexec-cli
+# The dependencies, in a layer that only changes with the manifests: they are built around an
+# empty project, whose own artifacts are then discarded.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src/bin && touch src/lib.rs \
+{%- if migrations == 'sqlx' %}
+    && echo 'fn main() {}' | tee src/main.rs src/bin/migrate.rs > build.rs \
+{%- elif migrations == 'init' %}
+    && echo 'fn main() {}' | tee src/main.rs > src/bin/db_init.rs \
+{%- else %}
+    && echo 'fn main() {}' > src/main.rs \
+{%- endif %}
+    && cargo build --locked && cargo clean --package {{ app_name }} && rm -r src
+COPY . .
+RUN cargo build --locked
+EXPOSE 8000
+# {{ compose_file }} mounts the sources, so a change on the host rebuilds and restarts the API.
+CMD ["watchexec", "--restart", "--watch", "src", "--", "cargo", "run", "--locked"]
+
+# --- Builder: optimised binaries ---------------------------------------------
+FROM base AS builder
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release --locked --bins \
+    && mkdir /out && find target/release -maxdepth 1 -type f -name '{{ app_name }}-*' -executable -exec cp {} /out/ \;
+
+# --- Prod: the binaries and nothing else — no shell, no package manager, not root ------------
+FROM gcr.io/distroless/cc-debian13:nonroot AS prod
+COPY --from=builder /out/ /usr/local/bin/
+EXPOSE 8000
+CMD ["{{ app_name }}-api"]

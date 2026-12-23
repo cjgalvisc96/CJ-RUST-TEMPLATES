@@ -1,0 +1,135 @@
+{%- set complete = observability == 'complete' -%}
+{%- macro run(operation, call) -%}
+{%- if complete %}traced("{{ operation }}", {{ call }}).await?{% else %}{{ call }}.await?{% endif -%}
+{%- endmacro -%}
+//! Dummy persistence on MongoDB.
+
+use async_trait::async_trait;
+use futures_util::TryStreamExt;
+use mongodb::{
+    Collection,
+    bson::{DateTime, Document, doc},
+};
+use serde::{Deserialize, Serialize};
+
+use crate::contexts::{
+    dummy::domain::{
+        entities::{Dummy, DummyId},
+        errors::dummy_not_found,
+        repositories::DummyRepository,
+    },
+    shared::{
+        domain::errors::DomainError,
+        infrastructure::database::{{ '{Database, traced}' if complete else 'Database' }},
+    },
+};
+
+#[derive(Serialize, Deserialize)]
+struct DummyDocument {
+    #[serde(rename = "_id")]
+    id: String,
+    name: String,
+    description: String,
+    created_at: DateTime,
+    updated_at: DateTime,
+    deleted_at: Option<DateTime>,
+}
+
+impl TryFrom<DummyDocument> for Dummy {
+    type Error = DomainError;
+
+    fn try_from(document: DummyDocument) -> Result<Self, Self::Error> {
+        Self::restore(
+            document.id.parse()?,
+            &document.name,
+            &document.description,
+        )
+    }
+}
+
+/// The live document with that id.
+fn live(id: &DummyId) -> Document {
+    doc! {"_id": id.as_str(), "deleted_at": null}
+}
+
+pub struct MongoDummyRepository {
+    dummies: Collection<DummyDocument>,
+}
+
+impl MongoDummyRepository {
+    #[must_use]
+    pub fn new(database: &Database) -> Self {
+        Self {
+            dummies: database.collection("dummies"),
+        }
+    }
+}
+
+#[async_trait]
+impl DummyRepository for MongoDummyRepository {
+    async fn add(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let now = DateTime::now();
+        let document = DummyDocument {
+            id: dummy.id().to_string(),
+            name: dummy.name().to_owned(),
+            description: dummy.description().to_owned(),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+        let insert = self.dummies.insert_one(document).into_future();
+        {{ run('insert dummies', 'insert') }};
+        Ok(())
+    }
+
+    async fn get(&self, id: &DummyId) -> Result<Option<Dummy>, DomainError> {
+        let find = self.dummies.find_one(live(id)).into_future();
+        let document = {{ run('find dummies', 'find') }};
+        document.map(Dummy::try_from).transpose()
+    }
+
+    async fn list(&self, limit: u32, offset: u32) -> Result<Vec<Dummy>, DomainError> {
+        let find = async {
+            self.dummies
+                .find(doc! {"deleted_at": null})
+                .sort(doc! {"created_at": 1, "_id": 1})
+                .skip(u64::from(offset))
+                .limit(i64::from(limit))
+                .await?
+                .try_collect::<Vec<_>>()
+                .await
+        };
+        let documents = {{ run('find dummies', 'find') }};
+        documents.into_iter().map(Dummy::try_from).collect()
+    }
+
+    async fn count(&self) -> Result<u64, DomainError> {
+        let live = doc! {"deleted_at": null};
+        let count = self.dummies.count_documents(live).into_future();
+        Ok({{ run('count dummies', 'count') }})
+    }
+
+    async fn update(&self, dummy: &Dummy) -> Result<(), DomainError> {
+        let changes = doc! {
+            "name": dummy.name(),
+            "description": dummy.description(),
+            "updated_at": DateTime::now(),
+        };
+        let update = self
+            .dummies
+            .update_one(live(dummy.id()), doc! {"$set": changes})
+            .into_future();
+        let result = {{ run('update dummies', 'update') }};
+        if result.matched_count == 0 {
+            return Err(dummy_not_found(dummy.id().as_str()));
+        }
+        Ok(())
+    }
+
+    async fn delete(&self, id: &DummyId) -> Result<(), DomainError> {
+        let deleted = doc! {"$set": {"deleted_at": DateTime::now()}};
+        let delete = self.dummies.update_one(live(id), deleted).into_future();
+        {{ run('delete dummies', 'delete') }};
+        Ok(())
+    }
+}
