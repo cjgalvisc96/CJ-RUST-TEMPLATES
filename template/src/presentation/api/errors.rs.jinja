@@ -18,12 +18,12 @@ pub struct ErrorBody {
 #[must_use]
 pub fn to_http_error(error: &DomainError) -> (u16, ErrorBody) {
     let (status, code) = match error {
-{%- if auth %}
+[%- if auth %]
         DomainError::Unauthenticated(_) => (401, "unauthenticated"),
-{%- endif %}
-{%- if authorization %}
+[%- endif %]
+[%- if authorization %]
         DomainError::PermissionDenied(_) => (403, "permission_denied"),
-{%- endif %}
+[%- endif %]
         DomainError::NotFound { .. } => (404, "not_found"),
         DomainError::Conflict(_) => (409, "conflict"),
         DomainError::Validation(_) => (422, "validation_error"),

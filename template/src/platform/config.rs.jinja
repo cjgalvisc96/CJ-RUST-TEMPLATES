@@ -1,19 +1,19 @@
-{%- set has_pool = db_kinds | reject('in', ['mongo', 'clickhouse']) | list | length > 0 -%}
+[%- set has_pool = db_kinds | reject('in', ['mongo', 'clickhouse']) | list | length > 0 -%]
 //! Application settings, read from the environment (the binaries load `.env` into it first).
 
 use anyhow::ensure;
 use config::{Config, Environment};
-{% if 'mongo' in db_kinds -%}
+[% if 'mongo' in db_kinds -%]
 use mongodb::options::{ClientOptions, Credential, ServerAddress, Tls, TlsOptions};
-{% endif -%}
-{% if 'oracle' in db_kinds -%}
+[% endif -%]
+[% if 'oracle' in db_kinds -%]
 use r2d2_oracle::OracleConnectionManager;
-{% endif -%}
+[% endif -%]
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-{%- if 'postgres' in db_kinds %}
+[%- if 'postgres' in db_kinds %]
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
-{%- endif %}
+[%- endif %]
 
 /// The environment the service runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -38,43 +38,43 @@ impl Owner {
 /// One field per environment variable, in lower case. `Debug` redacts the secrets.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
-{%- if databases | length > 2 %}
+[%- if databases | length > 2 %]
 #[allow(clippy::struct_excessive_bools, reason = "each is a variable of its own")]
-{%- endif %}
+[%- endif %]
 pub struct Settings {
     pub owner: Owner,
     pub app_name: String,
     pub api_port: u16,
-    /// A level (`info`) or `tracing` directives (`info,{{ module_name }}=debug`).
+    /// A level (`info`) or `tracing` directives (`info,[= module_name =]=debug`).
     pub log_level: String,
     /// Comma-separated origins, or `*`.
     pub cors_allow_origins: String,
-{%- for d in databases %}
+[%- for d in databases %]
 
-    // {{ d.title }}
-    pub {{ d.var }}_host: String,
-    pub {{ d.var }}_port: u16,
-    pub {{ d.var }}_name: String,
-    pub {{ d.var }}_user: String,
-    pub {{ d.var }}_password: SecretString,
+    // [= d.title =]
+    pub [= d.var =]_host: String,
+    pub [= d.var =]_port: u16,
+    pub [= d.var =]_name: String,
+    pub [= d.var =]_user: String,
+    pub [= d.var =]_password: SecretString,
     /// Encrypt the connection and verify the server.
-    pub {{ d.var }}_tls: bool,
-{%- if d.kind == 'mongo' %}
-    pub {{ d.var }}_auth_source: String,
-{%- endif %}
-{%- endfor %}
-{%- if has_pool %}
+    pub [= d.var =]_tls: bool,
+[%- if d.kind == 'mongo' %]
+    pub [= d.var =]_auth_source: String,
+[%- endif %]
+[%- endfor %]
+[%- if has_pool %]
 
-    /// Of {{ 'each' if databases | length > 1 else 'the' }} connection pool.
+    /// Of [= 'each' if databases | length > 1 else 'the' =] connection pool.
     pub db_pool_max_connections: u32,
-{%- endif %}
-{%- if auth %}
+[%- endif %]
+[%- if auth %]
 
     /// Signs the access and refresh tokens; whoever knows it can be any user.
     pub jwt_secret: SecretString,
     pub jwt_access_minutes: u32,
     pub jwt_refresh_days: u32,
-{%- endif %}
+[%- endif %]
 
     /// Telemetry is exported over OTLP; `OBSERVABILITY_ENABLE=false` turns it off.
     pub observability_enable: bool,
@@ -85,29 +85,29 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             owner: Owner::Local,
-            app_name: "{{ app_name }}".to_owned(),
+            app_name: "[= app_name =]".to_owned(),
             api_port: 8000,
             log_level: "info".to_owned(),
             cors_allow_origins: "*".to_owned(),
-{%- for d in databases %}
-            {{ d.var }}_host: "localhost".to_owned(),
-            {{ d.var }}_port: {{ d.host_port }},
-            {{ d.var }}_name: "{{ db_name }}".to_owned(),
-            {{ d.var }}_user: "{{ d.user }}".to_owned(),
-            {{ d.var }}_password: "{{ d.password }}".into(),
-            {{ d.var }}_tls: false,
-{%- if d.kind == 'mongo' %}
-            {{ d.var }}_auth_source: "admin".to_owned(),
-{%- endif %}
-{%- endfor %}
-{%- if has_pool %}
+[%- for d in databases %]
+            [= d.var =]_host: "localhost".to_owned(),
+            [= d.var =]_port: [= d.host_port =],
+            [= d.var =]_name: "[= db_name =]".to_owned(),
+            [= d.var =]_user: "[= d.user =]".to_owned(),
+            [= d.var =]_password: "[= d.password =]".into(),
+            [= d.var =]_tls: false,
+[%- if d.kind == 'mongo' %]
+            [= d.var =]_auth_source: "admin".to_owned(),
+[%- endif %]
+[%- endfor %]
+[%- if has_pool %]
             db_pool_max_connections: 20,
-{%- endif %}
-{%- if auth %}
+[%- endif %]
+[%- if auth %]
             jwt_secret: "changeme-only-for-local-development".into(),
             jwt_access_minutes: 15,
             jwt_refresh_days: 7,
-{%- endif %}
+[%- endif %]
             observability_enable: true,
             otel_exporter_otlp_endpoint: "http://localhost:4317".to_owned(),
         }
@@ -124,19 +124,19 @@ impl Settings {
     pub fn from_source(environment: Environment) -> anyhow::Result<Self> {
         let config = Config::builder().add_source(environment).build()?;
         let settings: Self = config.try_deserialize()?;
-{%- if auth %}
+[%- if auth %]
         ensure!(
             settings.jwt_secret.expose_secret().len() >= 32,
             "JWT_SECRET: use 32 characters or more"
         );
-{%- endif %}
+[%- endif %]
         let secrets = [
-{%- for d in databases %}
-            ("{{ d.env }}_PASSWORD", &settings.{{ d.var }}_password),
-{%- endfor %}
-{%- if auth %}
+[%- for d in databases %]
+            ("[= d.env =]_PASSWORD", &settings.[= d.var =]_password),
+[%- endfor %]
+[%- if auth %]
             ("JWT_SECRET", &settings.jwt_secret),
-{%- endif %}
+[%- endif %]
         ];
         for (name, secret) in secrets {
             let is_default = secret.expose_secret().to_lowercase().starts_with("changeme");
@@ -154,44 +154,44 @@ impl Settings {
             .map(str::trim)
             .filter(|origin| !origin.is_empty())
     }
-{%- for d in databases %}
-{%- if d.kind == 'postgres' %}
+[%- for d in databases %]
+[%- if d.kind == 'postgres' %]
 
     #[must_use]
-    pub fn {{ d.provider }}_options(&self) -> PgConnectOptions {
-        let tls = if self.{{ d.var }}_tls {
+    pub fn [= d.provider =]_options(&self) -> PgConnectOptions {
+        let tls = if self.[= d.var =]_tls {
             PgSslMode::VerifyFull
         } else {
             PgSslMode::Prefer
         };
         PgConnectOptions::new_without_pgpass()
-            .host(&self.{{ d.var }}_host)
-            .port(self.{{ d.var }}_port)
-            .database(&self.{{ d.var }}_name)
-            .username(&self.{{ d.var }}_user)
-            .password(self.{{ d.var }}_password.expose_secret())
+            .host(&self.[= d.var =]_host)
+            .port(self.[= d.var =]_port)
+            .database(&self.[= d.var =]_name)
+            .username(&self.[= d.var =]_user)
+            .password(self.[= d.var =]_password.expose_secret())
             .ssl_mode(tls)
             .application_name(&self.app_name)
     }
-{%- elif d.kind == 'mongo' %}
+[%- elif d.kind == 'mongo' %]
 
     #[must_use]
-    pub fn {{ d.provider }}_options(&self) -> ClientOptions {
+    pub fn [= d.provider =]_options(&self) -> ClientOptions {
         let server = ServerAddress::Tcp {
-            host: self.{{ d.var }}_host.clone(),
-            port: Some(self.{{ d.var }}_port),
+            host: self.[= d.var =]_host.clone(),
+            port: Some(self.[= d.var =]_port),
         };
         let credential = Credential::builder()
-            .username(self.{{ d.var }}_user.clone())
-            .password(self.{{ d.var }}_password.expose_secret().to_owned())
-            .source(self.{{ d.var }}_auth_source.clone())
+            .username(self.[= d.var =]_user.clone())
+            .password(self.[= d.var =]_password.expose_secret().to_owned())
+            .source(self.[= d.var =]_auth_source.clone())
             .build();
         let mut options = ClientOptions::builder()
             .hosts(vec![server])
             .credential(credential)
             .app_name(self.app_name.clone())
             .build();
-        if self.{{ d.var }}_tls {
+        if self.[= d.var =]_tls {
             let mut tls = TlsOptions::default();
             // Where the image keeps the certificates it trusts, those of AWS included.
             tls.ca_file_path = std::env::var_os("SSL_CERT_FILE").map(Into::into);
@@ -201,52 +201,52 @@ impl Settings {
         }
         options
     }
-{%- elif d.kind == 'clickhouse' %}
+[%- elif d.kind == 'clickhouse' %]
 
     #[must_use]
-    pub fn {{ d.provider }}_client(&self) -> clickhouse::Client {
-        let scheme = if self.{{ d.var }}_tls { "https" } else { "http" };
-        let (host, port) = (&self.{{ d.var }}_host, self.{{ d.var }}_port);
+    pub fn [= d.provider =]_client(&self) -> clickhouse::Client {
+        let scheme = if self.[= d.var =]_tls { "https" } else { "http" };
+        let (host, port) = (&self.[= d.var =]_host, self.[= d.var =]_port);
         clickhouse::Client::default()
             .with_url(format!("{scheme}://{host}:{port}"))
-            .with_database(&self.{{ d.var }}_name)
-            .with_user(&self.{{ d.var }}_user)
-            .with_password(self.{{ d.var }}_password.expose_secret())
+            .with_database(&self.[= d.var =]_name)
+            .with_user(&self.[= d.var =]_user)
+            .with_password(self.[= d.var =]_password.expose_secret())
             .with_product_info(&self.app_name, env!("CARGO_PKG_VERSION"))
     }
-{%- elif d.kind == 'oracle' %}
+[%- elif d.kind == 'oracle' %]
 
     #[must_use]
-    pub fn {{ d.provider }}_options(&self) -> OracleConnectionManager {
+    pub fn [= d.provider =]_options(&self) -> OracleConnectionManager {
         // With TLS, trust the certificates of the system.
-        let (protocol, trust) = if self.{{ d.var }}_tls {
+        let (protocol, trust) = if self.[= d.var =]_tls {
             ("tcps://", "&wallet_location=SYSTEM")
         } else {
             ("", "")
         };
-        let (host, port, service) = (&self.{{ d.var }}_host, self.{{ d.var }}_port, &self.{{ d.var }}_name);
-        let password = self.{{ d.var }}_password.expose_secret();
+        let (host, port, service) = (&self.[= d.var =]_host, self.[= d.var =]_port, &self.[= d.var =]_name);
+        let password = self.[= d.var =]_password.expose_secret();
         let address = format!("{protocol}{host}:{port}/{service}?connect_timeout=3{trust}");
-        OracleConnectionManager::new(&self.{{ d.var }}_user, password, &address)
+        OracleConnectionManager::new(&self.[= d.var =]_user, password, &address)
     }
-{%- elif d.kind == 'sqlserver' %}
+[%- elif d.kind == 'sqlserver' %]
 
     /// Always encrypted; without TLS on, the server's certificate is not verified.
     #[must_use]
-    pub fn {{ d.provider }}_options(&self) -> tiberius::Config {
+    pub fn [= d.provider =]_options(&self) -> tiberius::Config {
         let mut options = tiberius::Config::new();
-        options.host(&self.{{ d.var }}_host);
-        options.port(self.{{ d.var }}_port);
-        options.database(&self.{{ d.var }}_name);
+        options.host(&self.[= d.var =]_host);
+        options.port(self.[= d.var =]_port);
+        options.database(&self.[= d.var =]_name);
         options.application_name(&self.app_name);
-        let password = self.{{ d.var }}_password.expose_secret();
-        options.authentication(tiberius::AuthMethod::sql_server(&self.{{ d.var }}_user, password));
+        let password = self.[= d.var =]_password.expose_secret();
+        options.authentication(tiberius::AuthMethod::sql_server(&self.[= d.var =]_user, password));
         options.encryption(tiberius::EncryptionLevel::Required);
-        if !self.{{ d.var }}_tls {
+        if !self.[= d.var =]_tls {
             options.trust_cert();
         }
         options
     }
-{%- endif %}
-{%- endfor %}
+[%- endif %]
+[%- endfor %]
 }

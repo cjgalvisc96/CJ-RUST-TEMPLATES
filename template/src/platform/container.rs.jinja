@@ -1,17 +1,17 @@
 //! `ApplicationContainer` — the composition root.
 
-{% if auth -%}
+[% if auth -%]
 use secrecy::ExposeSecret;
 
-{% endif -%}
+[% endif -%]
 use crate::contexts::{
-{%- if auth %}
+[%- if auth %]
     auth::{container::AuthContainer, infrastructure::jwt::JwtTokenService},
-{%- endif %}
+[%- endif %]
     dummy::container::DummyContainer,
     shared::{
         container::SharedContainer,
-        infrastructure::{ {{- db_kinds | join(', ') }}},
+        infrastructure::{ [=- db_kinds | join(', ') =]},
     },
 };
 use crate::platform::config::Settings;
@@ -19,28 +19,28 @@ use crate::platform::config::Settings;
 pub struct ApplicationContainer {
     pub settings: Settings,
     pub shared: SharedContainer,
-{%- if auth %}
+[%- if auth %]
     pub auth: AuthContainer,
-{%- endif %}
+[%- endif %]
     pub dummy: DummyContainer,
 }
 
 impl ApplicationContainer {
-    /// Opens no connection yet, but needs a Tokio runtime for the database {{ 'pool' if db_pooled else 'client' }}'s upkeep.
+    /// Opens no connection yet, but needs a Tokio runtime for the database [= 'pool' if db_pooled else 'client' =]'s upkeep.
     pub fn new(settings: Settings) -> anyhow::Result<Self> {
-{%- for d in databases %}
-        let {{ d.provider }} = {{ d.kind }}::Database::new(
-{%- if d.kind == 'mongo' %}settings.{{ d.provider }}_options(), &settings.{{ d.var }}_name)?;
-{%- elif d.kind == 'clickhouse' %}settings.{{ d.provider }}_client());
-{%- else %}
-            settings.{{ d.provider }}_options(),
+[%- for d in databases %]
+        let [= d.provider =] = [= d.kind =]::Database::new(
+[%- if d.kind == 'mongo' %]settings.[= d.provider =]_options(), &settings.[= d.var =]_name)?;
+[%- elif d.kind == 'clickhouse' %]settings.[= d.provider =]_client());
+[%- else %]
+            settings.[= d.provider =]_options(),
             settings.db_pool_max_connections,
         );
-{%- endif %}
-{%- endfor %}
-        let shared = SharedContainer::new({{ databases | map(attribute='provider') | join(', ') }});
+[%- endif %]
+[%- endfor %]
+        let shared = SharedContainer::new([= databases | map(attribute='provider') | join(', ') =]);
         Ok(Self {
-{%- if auth %}
+[%- if auth %]
             auth: AuthContainer::new(
                 &shared,
                 JwtTokenService::new(
@@ -50,7 +50,7 @@ impl ApplicationContainer {
                     settings.jwt_refresh_days,
                 )?,
             ),
-{%- endif %}
+[%- endif %]
             dummy: DummyContainer::new(&shared),
             shared,
             settings,

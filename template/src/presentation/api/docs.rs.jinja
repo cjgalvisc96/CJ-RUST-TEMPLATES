@@ -2,33 +2,33 @@
 
 use std::sync::{Arc, LazyLock};
 
-use utoipa::{{ '{
+use utoipa::[= '{
     Modify, OpenApi,
     openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme},
-}' if auth else 'OpenApi' }};
+}' if auth else 'OpenApi' =];
 use utoipa_swagger_ui::Config;
 
-{% if auth -%}
+[% if auth -%]
 use crate::presentation::api::{
     app,
     v1::{auth::routes as auth, dummy::routes as dummies},
 };
-{%- else -%}
+[%- else -%]
 use crate::presentation::api::{app, v1::dummy::routes as dummies};
-{%- endif %}
+[%- endif %]
 
 pub const OPENAPI_PATH: &str = "/openapi.json";
 pub const DOCS_PATH: &str = "/docs/";
 
 #[derive(OpenApi)]
-#[openapi({{ 'modifiers(&AccessToken), ' if auth else '' }}paths(
+#[openapi([= 'modifiers(&AccessToken), ' if auth else '' =]paths(
     app::health,
-{%- if auth %}
+[%- if auth %]
     auth::register,
     auth::log_in,
     auth::refresh,
     auth::me,
-{%- endif %}
+[%- endif %]
     dummies::create_dummy,
     dummies::list_dummies,
     dummies::get_dummy,
@@ -36,7 +36,7 @@ pub const DOCS_PATH: &str = "/docs/";
     dummies::delete_dummy,
 ))]
 pub struct ApiDoc;
-{% if auth %}
+[% if auth %]
 /// Describes the token of the routes marked `security(("bearer" = []))`.
 struct AccessToken;
 
@@ -53,7 +53,7 @@ impl Modify for AccessToken {
             .add_security_scheme("bearer", SecurityScheme::Http(bearer));
     }
 }
-{% endif %}
+[% endif %]
 static SWAGGER: LazyLock<Arc<Config<'static>>> =
     LazyLock::new(|| Arc::new(Config::from(OPENAPI_PATH)));
 

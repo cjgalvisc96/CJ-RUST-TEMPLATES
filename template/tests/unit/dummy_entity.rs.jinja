@@ -1,4 +1,4 @@
-use {{ module_name }}::contexts::{dummy::domain::entities::Dummy, shared::domain::errors::DomainError};
+use [= module_name =]::contexts::{dummy::domain::entities::Dummy, shared::domain::errors::DomainError};
 
 #[test]
 fn create_trims_the_name_and_records_an_event() {

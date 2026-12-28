@@ -4,6 +4,6 @@
 !build.rs
 !migrations
 !src
-{%- if 'oracle' in db_kinds %}
+[%- if 'oracle' in db_kinds %]
 !scripts
-{%- endif %}
+[%- endif %]

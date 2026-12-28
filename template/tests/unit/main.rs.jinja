@@ -1,16 +1,16 @@
 //! Domain, use cases and pure helpers, with in-memory fakes — no I/O.
 
-{% if auth -%}
+[% if auth -%]
 mod auth;
-{% endif -%}
+[% endif -%]
 mod dummy_entity;
 mod dummy_use_cases;
 mod events;
 mod fakes;
 mod identifiers;
-{% if migrations == 'embedded' -%}
+[% if migrations == 'embedded' -%]
 mod migrations;
-{% endif -%}
+[% endif -%]
 mod platform;
 mod presentation;
 mod telemetry;

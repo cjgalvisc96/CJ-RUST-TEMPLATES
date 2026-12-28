@@ -6,7 +6,7 @@ use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use tracing::{Instrument, info_span};
 use tracing_subscriber::layer::SubscriberExt;
 
-use {{ module_name }}::presentation::api::telemetry::RequestObservation;
+use [= module_name =]::presentation::api::telemetry::RequestObservation;
 
 #[tokio::test]
 async fn a_request_is_the_root_span_of_what_happens_in_it() {

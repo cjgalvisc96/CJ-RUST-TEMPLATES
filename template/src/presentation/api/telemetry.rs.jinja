@@ -1,4 +1,4 @@
-{%- set complete = observability == 'complete' -%}
+[%- set complete = observability == 'complete' -%]
 //! One span and one set of HTTP metrics per request — framework-agnostic.
 //!
 //! Each framework's middleware (`observe.rs`) calls [`RequestObservation::start`], runs the
@@ -9,10 +9,10 @@ use std::{collections::HashMap, sync::LazyLock, time::Instant};
 use opentelemetry::{KeyValue, global, metrics::Histogram, trace::TraceContextExt};
 use tracing::{Span, field::Empty, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-{%- if complete %}
+[%- if complete %]
 
 use crate::presentation::api::metrics;
-{%- endif %}
+[%- endif %]
 
 /// Bounds recommended by the OpenTelemetry semantic conventions, in seconds.
 const DURATION_BOUNDS: [f64; 14] = [
@@ -27,9 +27,9 @@ static DURATION: LazyLock<Histogram<f64>> = LazyLock::new(|| {
         .build()
 });
 
-/// {{ 'Scrapes and health' if complete else 'Health' }} checks are not traffic: they would only flood the telemetry.
+/// [= 'Scrapes and health' if complete else 'Health' =] checks are not traffic: they would only flood the telemetry.
 fn is_ignored(path: &str) -> bool {
-    {{ 'matches!(path, "/health" | metrics::METRICS_PATH)' if complete else 'path == "/health"' }}
+    [= 'matches!(path, "/health" | metrics::METRICS_PATH)' if complete else 'path == "/health"' =]
 }
 
 /// Clients can send any method; only the known ones may become a label.
@@ -110,8 +110,8 @@ impl RequestObservation {
         }
         let elapsed = self.started.elapsed().as_secs_f64();
         DURATION.record(elapsed, &attributes);
-{%- if complete %}
+[%- if complete %]
         metrics::count_request(self.method, status, elapsed);
-{%- endif %}
+[%- endif %]
     }
 }

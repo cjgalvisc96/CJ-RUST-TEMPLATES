@@ -1,11 +1,11 @@
-{%- set pooled = observability == 'complete' and db_pooled -%}
-//! Entry point of the API (`{{ app_name }}-api`).
+[%- set pooled = observability == 'complete' and db_pooled -%]
+//! Entry point of the API (`[= app_name =]-api`).
 
 use std::{net::TcpListener, sync::Arc};
 
 use tokio::signal::unix::{SignalKind, signal};
 
-use {{ module_name }}::{
+use [= module_name =]::{
     platform::{config::Settings, container::ApplicationContainer, telemetry::Telemetry},
     presentation::api::app::serve,
 };
@@ -17,10 +17,10 @@ async fn main() -> anyhow::Result<()> {
     let telemetry = Telemetry::install(&settings)?;
     let listener = TcpListener::bind(("0.0.0.0", settings.api_port))?;
     let container = Arc::new(ApplicationContainer::new(settings)?);
-{%- if pooled %}
+[%- if pooled %]
     let database = container.shared.database.clone();
-    {{ module_name }}::platform::telemetry::observe_pool(move || database.usage());
-{%- endif %}
+    [= module_name =]::platform::telemetry::observe_pool(move || database.usage());
+[%- endif %]
 
     // `docker stop` and Kubernetes send SIGTERM, Ctrl-C sends SIGINT: finish what is in flight.
     let mut terminate = signal(SignalKind::terminate())?;

@@ -1,49 +1,49 @@
 [package]
-name = "{{ app_name }}"
+name = "[= app_name =]"
 version = "0.1.0"
 edition = "2024"
-rust-version = "{{ rust_minor }}"
-description = "{{ description | replace('\\', '\\\\') | replace('"', '\\"') }}"
-{%- if author_name %}
-authors = ["{{ author_name | replace('\\', '\\\\') | replace('"', '\\"') }}{% if author_email %} <{{ author_email }}>{% endif %}"]
-{%- endif %}
+rust-version = "[= rust_minor =]"
+description = "[= description | replace('\\', '\\\\') | replace('"', '\\"') =]"
+[%- if author_name %]
+authors = ["[= author_name | replace('\\', '\\\\') | replace('"', '\\"') =][% if author_email %] <[= author_email =]>[% endif %]"]
+[%- endif %]
 publish = false
-default-run = "{{ app_name }}-api"
+default-run = "[= app_name =]-api"
 autobins = false
 
 [lib]
-name = "{{ module_name }}"
+name = "[= module_name =]"
 doctest = false
 
 [[bin]]
-name = "{{ app_name }}-api"
+name = "[= app_name =]-api"
 path = "src/main.rs"
-{%- if migrations in ['sqlx', 'embedded'] %}
+[%- if migrations in ['sqlx', 'embedded'] %]
 
 [[bin]]
-name = "{{ app_name }}-migrate"
+name = "[= app_name =]-migrate"
 path = "src/bin/migrate.rs"
-{%- endif %}
-{%- if authorization %}
+[%- endif %]
+[%- if authorization %]
 
 [[bin]]
-name = "{{ app_name }}-change-role"
+name = "[= app_name =]-change-role"
 path = "src/bin/change_role.rs"
-{%- endif %}
+[%- endif %]
 
 [dependencies]
 # Web
-{%- if framework == 'axum' %}
+[%- if framework == 'axum' %]
 axum = "0.8"
 tower-http = { version = "0.7", features = ["catch-panic", "cors"] }
-{%- elif framework == 'actix' %}
+[%- elif framework == 'actix' %]
 actix-cors = "0.7"
 # Without its default features: this API needs no cookies and no compression, and HTTP/2 is a
 # reverse proxy's job. They also bring old `cookie` and `h2` versions with known vulnerabilities.
 actix-web = { version = "4", default-features = false }
-{%- elif framework == 'salvo' %}
+[%- elif framework == 'salvo' %]
 salvo = { version = "1", features = ["affix-state", "catch-panic", "cors"] }
-{%- endif %}
+[%- endif %]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_urlencoded = "0.7"
@@ -52,52 +52,52 @@ utoipa-swagger-ui = { version = "10", features = ["vendored"] }
 validator = { version = "0.21", features = ["derive"] }
 
 # Database
-{%- if 'sqlserver' in db_kinds %}
+[%- if 'sqlserver' in db_kinds %]
 bb8 = "0.9"
 bb8-tiberius = { version = "0.17", default-features = false, features = ["tds73", "tls", "with-tokio"] }
-{%- endif %}
-{%- if 'clickhouse' in db_kinds %}
+[%- endif %]
+[%- if 'clickhouse' in db_kinds %]
 clickhouse = { version = "0.15", features = ["rustls-tls-aws-lc", "rustls-tls-native-roots"] }
-{%- endif %}
-{%- if db == 'mongo' %}
+[%- endif %]
+[%- if db == 'mongo' %]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-{%- endif %}
-{%- if migrations == 'embedded' %}
+[%- endif %]
+[%- if migrations == 'embedded' %]
 include_dir = "0.7"
-{%- endif %}
-{%- if 'mongo' in db_kinds %}
+[%- endif %]
+[%- if 'mongo' in db_kinds %]
 mongodb = "3"
-{%- endif %}
-{%- if 'oracle' in db_kinds %}
+[%- endif %]
+[%- if 'oracle' in db_kinds %]
 # Needs Oracle's client library to run: see docs/operations.md.
 oracle = "0.6"
 r2d2 = "0.8"
 r2d2-oracle = "0.7"
-{%- endif %}
-{%- if 'postgres' in db_kinds %}
+[%- endif %]
+[%- if 'postgres' in db_kinds %]
 sqlx = { version = "0.9", default-features = false, features = [
-{%- if db_kind == 'postgres' %}
+[%- if db_kind == 'postgres' %]
     "derive",
-{%- endif %}
-{%- if migrations == 'sqlx' %}
+[%- endif %]
+[%- if migrations == 'sqlx' %]
     "macros",
     "migrate",
-{%- endif %}
+[%- endif %]
     "postgres",
     "runtime-tokio",
     "tls-rustls-aws-lc-rs-native-roots",
 ] }
-{%- endif %}
-{%- if 'sqlserver' in db_kinds %}
+[%- endif %]
+[%- if 'sqlserver' in db_kinds %]
 tiberius = { version = "0.13", default-features = false, features = ["rustls", "tds73"] }
-{%- endif %}
+[%- endif %]
 
-{%- if auth %}
+[%- if auth %]
 
 # Authentication
 argon2 = "0.6"
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
-{%- endif %}
+[%- endif %]
 
 # Runtime, settings and errors
 anyhow = "1"
@@ -107,27 +107,27 @@ dotenvy = "0.15"
 jiff = "1"
 secrecy = { version = "0.10", features = ["serde"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"{{ ', "time"' if 'clickhouse' in db_kinds else '' }}] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync"[= ', "time"' if 'clickhouse' in db_kinds else '' =]] }
 uuid = { version = "1", features = ["v4", "v7"] }
 
 # Observability
 opentelemetry = "0.33"
-{%- if observability == 'complete' %}
+[%- if observability == 'complete' %]
 opentelemetry-appender-tracing = "0.33"
-{%- endif %}
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", {{ '"logs", ' if observability == 'complete' else '' }}"metrics", "trace"] }
+[%- endif %]
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", [= '"logs", ' if observability == 'complete' else '' =]"metrics", "trace"] }
 opentelemetry_sdk = "0.33"
-{%- if observability == 'complete' %}
+[%- if observability == 'complete' %]
 prometheus = { version = "0.14", default-features = false }
-{%- endif %}
+[%- endif %]
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 [dev-dependencies]
-{%- if db != 'mongo' %}
+[%- if db != 'mongo' %]
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-{%- endif %}
+[%- endif %]
 opentelemetry_sdk = { version = "0.33", features = ["testing"] }
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json"] }
@@ -156,12 +156,12 @@ unused_async_trait_impl = "allow"
 # Line numbers in backtraces, without the cost of full debug information.
 debug = "line-tables-only"
 
-{%- if auth %}
+[%- if auth %]
 # Hashing is slow on purpose; without optimisations it takes a second.
 [profile.dev.package]
 argon2 = { opt-level = 3 }
 blake2 = { opt-level = 3 }
-{%- endif %}
+[%- endif %]
 
 [profile.release]
 lto = "thin"

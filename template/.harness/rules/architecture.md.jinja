@@ -15,7 +15,7 @@ domain ← application ← infrastructure   (dependencies point inward, never re
   database driver, no serde, no framework.
 - `application` depends only on `domain`. One struct per use case, dependencies injected through
   `new` as `Arc<dyn Port>`, plain structs as input and output.
-- `infrastructure` implements the domain ports on {{ db_title }}.
+- `infrastructure` implements the domain ports on [= db_title =].
 
 ## Keep it simple
 
@@ -47,7 +47,7 @@ binds each port to its adapter.
 
 ## Presentation purity
 
-- {{ framework_title }} is used in `presentation/` **only** — never in `contexts/` or `platform/`.
+- [= framework_title =] is used in `presentation/` **only** — never in `contexts/` or `platform/`.
 - Route handlers call use cases only — no business logic in them.
 - Each handler runs its use case in one Unit of Work: `container.shared.unit_of_work.run(…)`.
 - **Request/response models map to/from application structs, never to database models.**

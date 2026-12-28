@@ -1,0 +1,271 @@
+# Every gate is its own job: they run in parallel in a single stage and report
+# independently, so one failure never hides another. Each job runs the same
+# Taskfile target you run locally. The tests job gets [= db_titles =] as services.
+
+stages:
+  - check
+  # On the default branch only: one image, and that same image from dev to prod.
+  - publish
+[%- if infra or gitops %]
+  - dev
+  - prod
+[%- endif %]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+variables:
+  CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
+  TOOLS: ""
+  # renovate: datasource=github-releases depName=cargo-bins/cargo-binstall
+  BINSTALL_VERSION: "1.31.0"
+  # renovate: datasource=github-releases depName=go-task/task
+  TASK_VERSION: "3.55.0"
+
+default:
+  image: rust:[= rust_version =]
+  interruptible: true
+  cache:
+    key:
+      files:
+        - Cargo.lock
+      prefix: $CI_JOB_NAME
+    paths:
+      - .cargo-home/registry
+      - target
+  before_script:
+    - export PATH="$CARGO_HOME/bin:$PATH" && mkdir -p "$CARGO_HOME/bin"
+    - curl -sSfL "https://github.com/cargo-bins/cargo-binstall/releases/download/v$BINSTALL_VERSION/cargo-binstall-$(uname -m)-unknown-linux-musl.tgz" | tar xz -C "$CARGO_HOME/bin"
+    - curl -sSfL https://taskfile.dev/install.sh | sh -s -- -b "$CARGO_HOME/bin" "v$TASK_VERSION"
+    - if [ -n "$TOOLS" ]; then cargo binstall --no-confirm --disable-telemetry $TOOLS; fi
+
+lint:
+  stage: check
+  script:
+    - task check:linter
+
+deadcode:
+  stage: check
+  variables:
+    TOOLS: cargo-machete
+  script:
+    - task check:deadcode
+
+security:
+  stage: check
+  variables:
+    TOOLS: cargo-deny
+  script:
+    - task check:security
+
+architecture:
+  stage: check
+  variables:
+    TOOLS: cargo-nextest
+  script:
+    - task check:architecture
+
+tests:
+  stage: check
+  services:
+[%- for d in databases %]
+    - name: [= {'postgres': 'postgres:17-alpine', 'mongo': 'mongo:8', 'clickhouse': 'clickhouse/clickhouse-server:26.8', 'oracle': 'gvenzl/oracle-free:23-slim-faststart', 'sqlserver': 'mcr.microsoft.com/mssql/server:2025-latest'}[d.kind] =]
+      alias: [= d.service =]
+[%- endfor %]
+  variables:
+    TOOLS: cargo-nextest cargo-llvm-cov
+[%- for d in databases %]
+    [= d.env =]_HOST: [= d.service =]
+    [= d.env =]_PORT: "[= d.port =]"
+[%- if d.kind == 'sqlserver' %]
+    [= d.env =]_NAME: tempdb # always there; the real one is created by the local stack only
+[%- endif %]
+[%- endfor %]
+[%- if 'postgres' in db_kinds %]
+    POSTGRES_USER: [= module_name =]
+    POSTGRES_PASSWORD: changeme
+    POSTGRES_DB: [= db_name =]
+[%- endif %]
+[%- if 'mongo' in db_kinds %]
+    MONGO_INITDB_ROOT_USERNAME: [= module_name =]
+    MONGO_INITDB_ROOT_PASSWORD: changeme
+[%- endif %]
+[%- if 'clickhouse' in db_kinds %]
+    CLICKHOUSE_DB: [= db_name =]
+    CLICKHOUSE_USER: [= module_name =]
+    CLICKHOUSE_PASSWORD: changeme
+[%- endif %]
+[%- if 'oracle' in db_kinds %]
+    ORACLE_PASSWORD: changeme
+    ORACLE_DATABASE: [= db_name =]
+    APP_USER: [= module_name =]
+    APP_USER_PASSWORD: changeme
+[%- endif %]
+[%- if 'sqlserver' in db_kinds %]
+    ACCEPT_EULA: "Y"
+    MSSQL_SA_PASSWORD: Changeme-1
+[%- endif %]
+[%- if 'oracle' in db_kinds %]
+  before_script:
+    # For Oracle's client library.
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends libaio1t64 unzip > /dev/null
+    - !reference [default, before_script]
+[%- endif %]
+  script:
+[%- if migrations == 'embedded' %]
+[%- if db == 'oracle' %]
+    - task oracle:client
+    - export LD_LIBRARY_PATH="$PWD/.oracle"
+[%- endif %]
+    # GitLab waits for the port to open, not for the database to be ready.
+    - cargo build --quiet --bin [= app_name =]-migrate
+    - for attempt in $(seq 60); do target/debug/[= app_name =]-migrate status > /dev/null 2>&1 && break; sleep 2; done
+[%- endif %]
+    - task test:coverage
+  # The third percentage of llvm-cov's TOTAL row: lines.
+  coverage: '/^TOTAL(?:\s+\d+\s+\d+\s+[\d.]+%){2}\s+\d+\s+\d+\s+([\d.]+)%/'
+
+docs:
+  stage: check
+  image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+  cache: []
+  before_script:
+    - uv tool install --quiet go-task-bin
+    - export PATH="$(uv tool dir --bin):$PATH"
+  script:
+    - task docs:build
+
+# The same scan as `task check:files`, on the scanner's own image. (`task check:image` needs a
+# container engine, which shared runners do not offer without extra privileges.)
+files:
+  stage: check
+  image:
+    name: docker.io/aquasec/trivy:0.77.0
+    entrypoint: [""]
+  cache: []
+  before_script: []
+  script:
+    - trivy fs --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --scanners secret,misconfig .
+[%- if infra %]
+
+infra:
+  stage: check
+  extends: .tools
+  script:
+    - task infra:validate
+[%- endif %]
+[%- if gitops %]
+
+gitops:
+  stage: check
+  extends: .tools
+  script:
+    - task gitops:validate
+[%- endif %]
+[%- if infra or gitops %]
+
+# The deployment tools of mise.toml.
+.tools:
+  image: docker.io/jdxcode/mise:2026.12.15-debian
+  cache: []
+  before_script:
+    - mise trust --quiet && mise install --quiet && mise use --global --quiet task@3
+    - eval "$(mise env --shell bash)"
+[%- endif %]
+[%- if infra %]
+
+# Become the deploy role of infra/account with a token of this job: no stored keys.
+.aws:
+  id_tokens:
+    AWS_TOKEN:
+      aud: sts.amazonaws.com
+  variables:
+    AWS_ROLE_ARN: $AWS_DEPLOY_ROLE
+    AWS_REGION: us-east-1
+    AWS_WEB_IDENTITY_TOKEN_FILE: /tmp/aws-token
+[%- endif %]
+
+image:
+  stage: publish
+  image: docker:29
+  services:
+    - docker:29-dind
+  interruptible: false
+  cache: []
+[%- if infra %]
+  extends: .aws
+[%- endif %]
+  rules:
+[%- if infra %]
+    # Nothing to deploy to until infra/account is applied: docs/deployment.md.
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $AWS_DEPLOY_ROLE
+[%- else %]
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+[%- endif %]
+  before_script:
+[%- if infra %]
+    - apk add --quiet aws-cli
+    - printf '%s' "$AWS_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - registry="$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com"
+    - aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+    - repository="$registry/[= app_name =]"
+[%- else %]
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - repository="$CI_REGISTRY_IMAGE"
+[%- endif %]
+  script:
+    # A tag is written once: running this again for the same commit reuses its image.
+    - |
+      if ! docker manifest inspect "$repository:$CI_COMMIT_SHA" > /dev/null 2>&1; then
+        docker build --file [= container_file =] --target prod --tag "$repository:$CI_COMMIT_SHA" .
+        docker push "$repository:$CI_COMMIT_SHA"
+      fi
+    - echo "IMAGE=$repository:$CI_COMMIT_SHA" > image.env
+  artifacts:
+    reports:
+      dotenv: image.env
+[%- if infra or gitops %]
+
+.deploy:
+  extends: [= '[.tools, .aws]' if infra else '.tools' =]
+  interruptible: false
+  resource_group: $ENVIRONMENT # one at a time
+  timeout: 90 minutes
+  environment:
+    name: $ENVIRONMENT
+[%- if infra_engine == 'terragrunt' and infra %]
+  variables:
+    TG_NON_INTERACTIVE: "true"
+[%- endif %]
+  script:
+[%- if infra %]
+    - printf '%s' "$AWS_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - export TF_VAR_external_passwords="${EXTERNAL_PASSWORDS:-{\}}"
+    - task infra:apply ENV="$ENVIRONMENT"[= ' IMAGE="$IMAGE"' if not gitops else '' =] -- -input=false -auto-approve
+[%- endif %]
+[%- if gitops %]
+    # Allow it in Settings > CI/CD > Job token permissions: "Allow Git push requests to the repository".
+    - git remote set-url origin "https://gitlab-ci-token:$CI_JOB_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git"
+    - git config user.name "GitLab CI" && git config user.email "ci@$CI_SERVER_HOST"
+    - task gitops:release ENV="$ENVIRONMENT" IMAGE="$IMAGE"
+[%- endif %]
+
+deploy:dev:
+  stage: dev
+  extends: .deploy
+  variables:
+    ENVIRONMENT: dev
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH[= ' && $AWS_DEPLOY_ROLE' if infra else '' =]
+
+deploy:prod:
+  stage: prod
+  extends: .deploy
+  variables:
+    ENVIRONMENT: prod
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH[= ' && $AWS_DEPLOY_ROLE' if infra else '' =]
+      when: manual # somebody presses the button
+[%- endif %]

@@ -1,18 +1,18 @@
-//! Repositories and the HTTP API against the local {{ db_title }} (`task test:db` starts it).
+//! Repositories and the HTTP API against the local [= db_title =] (`task test:db` starts it).
 
 mod api;
-{%- if auth %}
+[%- if auth %]
 mod auth;
-{%- endif %}
+[%- endif %]
 mod contracts;
-{%- if db_pooled %}
+[%- if db_pooled %]
 mod database;
-{%- endif %}
+[%- endif %]
 mod dummy_repository;
-{%- if extra_dbs %}
+[%- if extra_dbs %]
 mod extra_databases;
-{%- endif %}
-{%- if migrations == 'embedded' %}
+[%- endif %]
+[%- if migrations == 'embedded' %]
 mod migrations;
-{%- endif %}
+[%- endif %]
 mod support;

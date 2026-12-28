@@ -2,40 +2,40 @@
 
 ## Local stack
 
-`task {{ container }}:up` builds the image and starts everything with {{ 'Podman' if container == 'podman' else 'Docker' }} Compose:
+`task [= container =]:up` builds the image and starts everything with [= 'Podman' if container == 'podman' else 'Docker' =] Compose:
 
-{% if migrations in ['sqlx', 'embedded'] -%}
-1. **{{ db_titles }}**
-2. **{{ app_name }}-migrate** applies the SQL files of `migrations/`
+[% if migrations in ['sqlx', 'embedded'] -%]
+1. **[= db_titles =]**
+2. **[= app_name =]-migrate** applies the SQL files of `migrations/`
 3. **API** with hot reload on http://localhost:8000
-{%- elif migrations == 'atlas' -%}
-1. **{{ db_titles }}**
+[%- elif migrations == 'atlas' -%]
+1. **[= db_titles =]**
 2. **Atlas** applies the versioned SQL in `migrations/versions/`
 3. **API** with hot reload on http://localhost:8000
-{%- else -%}
-1. **{{ db_titles }}**
+[%- else -%]
+1. **[= db_titles =]**
 2. **API** with hot reload on http://localhost:8000
-{%- endif %}
+[%- endif %]
 
 | Task | What it does |
 |------|--------------|
-| `task {{ container }}:up` / `{{ container }}:down` | Start / stop the stack, observability included (volumes are kept) |
-| `task {{ container }}:logs` | Tail the logs |
-| `task {{ container }}:smoke` | Check `/health`{{ ', a login' if auth else '' }} and a create/list round-trip |
-| `task {{ container }}:prune` | Remove the project's containers, images and volumes |
+| `task [= container =]:up` / `[= container =]:down` | Start / stop the stack, observability included (volumes are kept) |
+| `task [= container =]:logs` | Tail the logs |
+| `task [= container =]:smoke` | Check `/health`[= ', a login' if auth else '' =] and a create/list round-trip |
+| `task [= container =]:prune` | Remove the project's containers, images and volumes |
 
 The first start compiles the dependencies into the image, which takes a few minutes; later ones only
 compile what changed. The sources are mounted, so saving a file rebuilds and restarts the API.
 
-`{{ container_file }}` also has a `prod` target: optimised binaries on a distroless image, with no
-shell and no root user (`{{ container }} build --target prod .`).
+`[= container_file =]` also has a `prod` target: optimised binaries on a distroless image, with no
+shell and no root user (`[= container =] build --target prod .`).
 
 ## Database
 
-{% if migrations == 'sqlx' -%}
+[% if migrations == 'sqlx' -%]
 The schema lives in plain SQL files under `migrations/`, managed by
 [sqlx](https://github.com/launchbadge/sqlx): one `up` and one `down` file per change. They are embedded
-in the `{{ app_name }}-migrate` binary, which ships in the same image as the API. Run it once per
+in the `[= app_name =]-migrate` binary, which ships in the same image as the API. Run it once per
 deployment, before the new version starts: it applies what is pending and exits.
 
 | Task | What it does |
@@ -49,9 +49,9 @@ Never edit a migration that was applied: its checksum is recorded, and the next 
 
 This project was generated with `DB_MIGRATION=sqlx`; `atlas` generates the versioned SQL from a
 declarative schema instead.
-{%- elif migrations == 'embedded' -%}
+[%- elif migrations == 'embedded' -%]
 The schema lives in plain SQL files under `migrations/`: one `up` and one `down` file per change. They are
-embedded in the `{{ app_name }}-migrate` binary, which ships in the same image as the API. Run it once per
+embedded in the `[= app_name =]-migrate` binary, which ships in the same image as the API. Run it once per
 deployment, before the new version starts: it applies what is pending and exits. The runner is part of this
 project (`contexts/shared/infrastructure/migrations.rs`), and notes what it applied in `schema_migrations`.
 
@@ -65,20 +65,20 @@ project (`contexts/shared/infrastructure/migrations.rs`), and notes what it appl
 A statement ends with a `;` at the end of a line. In a file with lines that hold only a `/`, those separate the
 statements instead, for triggers and procedures. Keep one change per migration: when a statement fails, the
 ones before it stay, and have to be undone by hand before trying again. Never edit a migration that was applied.
-{%- if db == 'clickhouse' %}
+[%- if db == 'clickhouse' %]
 
 ClickHouse has no transactions and no unique constraints: each statement is permanent as soon as it runs. The
 tables number their blocks (`SETTINGS`), which `UPDATE` needs.
-{%- elif db == 'oracle' %}
+[%- elif db == 'oracle' %]
 
 Oracle stores an empty string as `NULL`, so declare text that may be empty as nullable, as
 `dummies.description` is.
-{%- elif db == 'sqlserver' %}
+[%- elif db == 'sqlserver' %]
 
 Text columns are `NVARCHAR`: SQL Server's `VARCHAR` loses characters outside its code page. The local container
 is the free Developer edition, which production may not use.
-{%- endif %}
-{%- elif migrations == 'atlas' -%}
+[%- endif %]
+[%- elif migrations == 'atlas' -%]
 The schema lives in versioned SQL files under `migrations/versions/`, applied by
 [Atlas](https://atlasgo.io/) (Community edition, Apache 2.0). `migrations/schema.sql` declares the
 schema the code expects: edit it, and `atlas:diff` writes the migration that gets there.
@@ -98,20 +98,20 @@ functions and procedures are not generated by `atlas:diff`: hand-write them with
 
 This project was generated with `DB_MIGRATION=atlas`; `sqlx` (the default) uses
 hand-written migrations embedded in a binary instead.
-{%- else -%}
+[%- else -%]
 MongoDB needs no migrations: collections appear on first write. Create indexes where the
 context that owns the collection is wired.
-{%- endif %}
+[%- endif %]
 
-{%- if extra_dbs %}
+[%- if extra_dbs %]
 
 ### The other databases
 
-`{{ databases | rejectattr('main') | map(attribute='engine') | join('`, `') }}` {{ 'is' if extra_dbs | length == 1 else 'are' }} connected and checked by `/health`, with {{ 'its' if extra_dbs | length == 1 else 'their' }} own unit of work, and empty: only
-{{ db_title }} is migrated. In a context's `container.rs`, give a repository `shared.{{ extra_dbs[0] }}`, and run its
-use cases in `shared.{{ extra_dbs[0] }}_unit_of_work`. No transaction covers two databases.
-{%- endif %}
-{%- if 'oracle' in db_kinds %}
+`[= databases | rejectattr('main') | map(attribute='engine') | join('`, `') =]` [= 'is' if extra_dbs | length == 1 else 'are' =] connected and checked by `/health`, with [= 'its' if extra_dbs | length == 1 else 'their' =] own unit of work, and empty: only
+[= db_title =] is migrated. In a context's `container.rs`, give a repository `shared.[= extra_dbs[0] =]`, and run its
+use cases in `shared.[= extra_dbs[0] =]_unit_of_work`. No transaction covers two databases.
+[%- endif %]
+[%- if 'oracle' in db_kinds %]
 
 ### Oracle's client library
 
@@ -119,7 +119,7 @@ The Oracle driver runs on Oracle's own library, Instant Client. The images inclu
 need it download it into `.oracle/` (`task oracle:client`; it needs `unzip` and `libaio`). On macOS, install
 Instant Client from Oracle and set `DYLD_LIBRARY_PATH`. It has Oracle's licence, not an open-source one:
 read `BASIC_LITE_LICENSE`, next to it, before you distribute an image.
-{%- endif %}
+[%- endif %]
 
 ## Configuration
 
@@ -130,38 +130,38 @@ Everything is configured through environment variables (`.env` locally — see
 |----------|---------|
 | `OWNER` | The environment: `local`, `dev` or `prod` — attached to traces and metrics. Outside `local` the app refuses to start on the development secrets |
 | `API_PORT` | Port the API listens on (default `8000`) |
-| `LOG_LEVEL` | Level of the JSON logs, or `tracing` directives: `info,{{ module_name }}=debug` |
-{%- for d in databases %}
-| `{{ d.env }}_HOST`, `{{ d.env }}_PORT`, `{{ d.env }}_NAME`, `{{ d.env }}_USER`, `{{ d.env }}_PASSWORD` | {{ d.title }} connection |
-| `{{ d.env }}_TLS` | {{ 'Verify the certificate of the server' if d.kind == 'sqlserver' else 'Encrypt the connection and verify the server' }} (default `false`; managed databases need `true`) |
-{%- endfor %}
-{%- if auth %}
+| `LOG_LEVEL` | Level of the JSON logs, or `tracing` directives: `info,[= module_name =]=debug` |
+[%- for d in databases %]
+| `[= d.env =]_HOST`, `[= d.env =]_PORT`, `[= d.env =]_NAME`, `[= d.env =]_USER`, `[= d.env =]_PASSWORD` | [= d.title =] connection |
+| `[= d.env =]_TLS` | [= 'Verify the certificate of the server' if d.kind == 'sqlserver' else 'Encrypt the connection and verify the server' =] (default `false`; managed databases need `true`) |
+[%- endfor %]
+[%- if auth %]
 | `JWT_SECRET` | Signs the tokens: 32 characters or more, e.g. `openssl rand -hex 32` |
 | `JWT_ACCESS_MINUTES`, `JWT_REFRESH_DAYS` | How long an access and a refresh token last |
-{%- endif %}
-{%- if db_kinds | reject('in', ['mongo', 'clickhouse']) | list %}
-| `DB_POOL_MAX_CONNECTIONS` | Connections each instance of the API may open{{ ' to each database' if extra_dbs else '' }} (default `20`) |
-{%- endif %}
+[%- endif %]
+[%- if db_kinds | reject('in', ['mongo', 'clickhouse']) | list %]
+| `DB_POOL_MAX_CONNECTIONS` | Connections each instance of the API may open[= ' to each database' if extra_dbs else '' =] (default `20`) |
+[%- endif %]
 | `CORS_ALLOW_ORIGINS` | Comma-separated allowed origins |
-| `OBSERVABILITY_ENABLE` | Export {{ 'traces, metrics and logs' if observability == 'complete' else 'traces and metrics' }} (default `true`; `false` turns it off) |
+| `OBSERVABILITY_ENABLE` | Export [= 'traces, metrics and logs' if observability == 'complete' else 'traces and metrics' =] (default `true`; `false` turns it off) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where to export them (OTLP/gRPC) |
 
 ## Observability
-{% if observability_engine == 'datadog' %}
+[% if observability_engine == 'datadog' %]
 Logs are always structured JSON on stdout. Telemetry is **on by default**
 (`OBSERVABILITY_ENABLE=false` turns it off): the API exports it over OTLP (OpenTelemetry) and a
 collector forwards it to **Datadog**:
 
 | Signal | In Datadog |
 |---|---|
-{%- if observability == 'complete' %}
-| Traces | APM: one trace per request, with a span for every database {{ 'statement' if db != 'mongo' else 'operation' }} |
-| Metrics | Metrics: `http.server.request.duration`{{ ', connection-pool usage' if db_pooled else '' }}; the API's `/metrics` endpoint is scraped too |
+[%- if observability == 'complete' %]
+| Traces | APM: one trace per request, with a span for every database [= 'statement' if db != 'mongo' else 'operation' =] |
+| Metrics | Metrics: `http.server.request.duration`[= ', connection-pool usage' if db_pooled else '' =]; the API's `/metrics` endpoint is scraped too |
 | Logs | Logs: what the app logs at `INFO` and above, linked to its trace |
-{%- else %}
+[%- else %]
 | Traces | APM: one trace per request |
 | Metrics | Metrics: `http.server.request.duration` and the APM request statistics |
-{%- endif %}
+[%- endif %]
 
 ```mermaid
 flowchart LR
@@ -171,18 +171,18 @@ flowchart LR
 
 ```bash
 # in .env: DD_API_KEY=<your key>, DD_SITE=<your site>, DD_SIMULATE=false
-task {{ container }}:up              # the collector, then the API
+task [= container =]:up              # the collector, then the API
 ```
 
 A new project with `OWNER=local` starts with `DD_SIMULATE=true`, which needs no key and sends to a local fake
 Datadog instead (see below); the settings above switch it to the real one.
 
-The service appears in Datadog as `{{ app_name }}`, in the environment named by `OWNER`.
+The service appears in Datadog as `[= app_name =]`, in the environment named by `OWNER`.
 `task observability:up` starts the collector on its own (for an API running on the host with
 `task run`); without `DD_API_KEY` it refuses to start, unless `DD_SIMULATE=true`. `/health` is left out of the traces.
-{%- if observability == 'complete' %}
+[%- if observability == 'complete' %]
 The API also serves `GET /metrics` in the Prometheus text format; it is always on.
-{%- endif %}
+[%- endif %]
 
 ### Testing without a Datadog account
 
@@ -191,35 +191,35 @@ to a local **fake Datadog intake** instead — Datadog's own test double, which 
 records every request. No API key is needed.
 
 ```bash
-task {{ container }}:up              # the fake intake, the collector, then the API
-task observability:check    # sends a request round-trip: do traces{{ ', metrics and logs' if observability == 'complete' else ' and metrics' }} arrive?
+task [= container =]:up              # the fake intake, the collector, then the API
+task observability:check    # sends a request round-trip: do traces[= ', metrics and logs' if observability == 'complete' else ' and metrics' =] arrive?
 ```
 
 `task observability:check` creates, reads and updates a dummy, waits up to 90 seconds and
 fails when a signal is missing. The recorded requests can be read from
-`http://localhost:8090/fakeintake/payloads?endpoint=/api/v2/series` (or `/api/v0.2/traces`{{ ', `/api/v2/logs`' if observability == 'complete' else '' }}).
+`http://localhost:8090/fakeintake/payloads?endpoint=/api/v2/series` (or `/api/v0.2/traces`[= ', `/api/v2/logs`' if observability == 'complete' else '' =]).
 This proves the project sends what Datadog expects. It does not show Datadog's screens, and it
 accepts any key, so a wrong key or site only shows up against the real Datadog.
-{%- if observability == 'complete' %}
+[%- if observability == 'complete' %]
 
 The screenshots below come from an example project named `my-app` (axum and PostgreSQL).
 
 ![Checking the simulated Datadog](img/datadog-simulate-check.png)
 
 ![What the simulated Datadog recorded](img/datadog-simulate-payloads.png)
-{%- endif %}
+[%- endif %]
 
 The application code is not tied to Datadog: it only speaks OTLP. This project was generated
-with `OBSERVABILITY_ENGINE=datadog`; `grafana` generates a local Tempo, Prometheus{{ ', Loki' if observability == 'complete' else '' }}
+with `OBSERVABILITY_ENGINE=datadog`; `grafana` generates a local Tempo, Prometheus[= ', Loki' if observability == 'complete' else '' =]
 and Grafana stack with dashboards instead.
-{% else %}{% if observability == 'complete' %}
+[% else %][% if observability == 'complete' %]
 Logs are always structured JSON on stdout. Telemetry is **on by default**
 (`OBSERVABILITY_ENABLE=false` turns it off): the API exports all three signals over OTLP:
 
 | Signal | What you get |
 |---|---|
-| Traces | One trace per request, with a child span for every database {{ 'statement' if db != 'mongo' else 'operation' }} |
-| Metrics | Request rate, status codes and latency per route; database operation rate and duration{{ '; connection-pool usage' if db_pooled else '' }} |
+| Traces | One trace per request, with a child span for every database [= 'statement' if db != 'mongo' else 'operation' =] |
+| Metrics | Request rate, status codes and latency per route; database operation rate and duration[= '; connection-pool usage' if db_pooled else '' =] |
 | Logs | What the app logs at `INFO` and above, tagged with the trace it was written in |
 
 The API also serves `GET /metrics` in the Prometheus text format, for platforms that scrape
@@ -240,7 +240,7 @@ flowchart LR
 ```
 
 ```bash
-task {{ container }}:up              # collector, Tempo, Loki, Prometheus and Grafana, then the API
+task [= container =]:up              # collector, Tempo, Loki, Prometheus and Grafana, then the API
 ```
 
 `task observability:up` starts the stack on its own (for an API running on the host with
@@ -257,9 +257,9 @@ Open Grafana on http://localhost:3000 (no login needed to browse; `GRAFANA_USER`
 | Request latency | p50 / p95 / p99 per route |
 | Error rate | 5xx ratio and rate, requests by status code, error logs |
 | Database operations | Rate, p95 duration and failures per operation |
-{%- if db_pooled %}
+[%- if db_pooled %]
 | Database connection pool | Used and idle connections against the pool limit |
-{%- endif %}
+[%- endif %]
 
 The screenshots below come from an example project named `my-app` (axum and PostgreSQL).
 
@@ -279,7 +279,7 @@ trace.
 Telemetry is kept in volumes across restarts; `task observability:down` removes the
 stack and its data.
 
-{% else %}
+[% else %]
 Logs are always structured JSON on stdout. Traces and metrics are **on by default**
 (`OBSERVABILITY_ENABLE=false` turns them off): every HTTP request produces a span and HTTP
 metrics, exported over OTLP.
@@ -296,7 +296,7 @@ flowchart LR
 ```
 
 ```bash
-task {{ container }}:up              # collector, Tempo, Prometheus and Grafana, then the API
+task [= container =]:up              # collector, Tempo, Prometheus and Grafana, then the API
 ```
 
 `task observability:up` starts the stack on its own (for an API running on the host with
@@ -309,5 +309,5 @@ removes the stack.
 
 This project was generated with `OBSERVABILITY=simple`. `OBSERVABILITY=complete` adds database
 spans, logs in Loki, a `/metrics` endpoint and more dashboards.
-{% endif -%}
-{% endif -%}
+[% endif -%]
+[% endif -%]

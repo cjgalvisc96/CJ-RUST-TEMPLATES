@@ -4,19 +4,19 @@ use std::{net::TcpListener, panic::AssertUnwindSafe, sync::Arc, thread};
 
 use config::Environment;
 use futures_util::FutureExt;
-{%- if db == 'oracle' %}
+[%- if db == 'oracle' %]
 use secrecy::ExposeSecret;
-{%- endif %}
+[%- endif %]
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use {{ module_name }}::{
-{%- if auth %}
-    contexts::auth::domain::{{ '{entities::User, roles::Role}' if authorization else 'entities::User' }},
-{%- endif %}
-{%- if migrations == 'embedded' %}
+use [= module_name =]::{
+[%- if auth %]
+    contexts::auth::domain::[= '{entities::User, roles::Role}' if authorization else 'entities::User' =],
+[%- endif %]
+[%- if migrations == 'embedded' %]
     contexts::shared::infrastructure::migrations,
-{%- endif %}
+[%- endif %]
     platform::{config::Settings, container::ApplicationContainer},
     presentation::api::app::serve,
 };
@@ -30,7 +30,7 @@ pub(crate) fn settings() -> Settings {
     let source = Environment::default().source(Some(variables.chain([local]).collect()));
     Settings::from_source(source).unwrap()
 }
-{% if db_kind == 'postgres' %}
+[% if db_kind == 'postgres' %]
 /// Run `test` on a throwaway, migrated database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
     let admin = ApplicationContainer::new(settings()).unwrap();
@@ -60,16 +60,16 @@ async fn execute(container: &ApplicationContainer, statement: String) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
         .execute(container.shared.database.pool())
         .await
-        .expect("{{ db_title }} is not reachable — task test:db starts it");
+        .expect("[= db_title =] is not reachable — task test:db starts it");
 }
-{% if migrations == 'sqlx' %}
+[% if migrations == 'sqlx' %]
 async fn migrate(container: &ApplicationContainer) {
-    {{ module_name }}::contexts::shared::infrastructure::postgres::MIGRATOR
+    [= module_name =]::contexts::shared::infrastructure::postgres::MIGRATOR
         .run(container.shared.database.pool())
         .await
         .unwrap();
 }
-{%- else %}
+[%- else %]
 /// Apply the versioned files Atlas applies in a deployment, in the same order.
 async fn migrate(container: &ApplicationContainer) {
     let mut files: Vec<_> = std::fs::read_dir("migrations/versions")
@@ -82,11 +82,11 @@ async fn migrate(container: &ApplicationContainer) {
         execute(container, std::fs::read_to_string(file).unwrap()).await;
     }
 }
-{%- endif %}
-{%- elif migrations == 'embedded' %}
-/// Run `test` on a throwaway, migrated {{ 'schema' if db == 'oracle' else 'database' }}, which is dropped even when the test fails.
+[%- endif %]
+[%- elif migrations == 'embedded' %]
+/// Run `test` on a throwaway, migrated [= 'schema' if db == 'oracle' else 'database' =], which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
-{%- if db == 'oracle' %}
+[%- if db == 'oracle' %]
     // In Oracle a schema is a user, and only an administrator creates one.
     let admin = ApplicationContainer::new(Settings {
         db_user: "system".to_owned(),
@@ -104,7 +104,7 @@ pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContain
         db_pool_max_connections: 4,
         ..settings()
     });
-{%- else %}
+[%- else %]
     let admin = ApplicationContainer::new(settings()).unwrap();
     let name = format!("test_{}", Uuid::new_v4().simple());
     execute(&admin, &format!("CREATE DATABASE {name}")).await;
@@ -113,7 +113,7 @@ pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContain
         db_name: name.clone(),
         ..settings()
     });
-{%- endif %}
+[%- endif %]
     let container = Arc::new(container.unwrap());
     let outcome = AssertUnwindSafe(async {
         migrations::apply(&container.shared.database).await.unwrap();
@@ -123,21 +123,21 @@ pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContain
     .await;
 
     container.close().await;
-{%- if db == 'clickhouse' %}
+[%- if db == 'clickhouse' %]
     execute(&admin, &format!("DROP DATABASE {name}")).await;
-{%- elif db == 'sqlserver' %}
+[%- elif db == 'sqlserver' %]
     // Disconnects whoever is still there.
     let disconnect = format!("ALTER DATABASE {name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE");
     execute(&admin, &format!("{disconnect}; DROP DATABASE {name}")).await;
-{%- else %}
+[%- else %]
     drop(container);
     execute(&admin, &drop_user(&name)).await;
-{%- endif %}
+[%- endif %]
     if let Err(panic) = outcome {
         std::panic::resume_unwind(panic);
     }
 }
-{%- if db == 'oracle' %}
+[%- if db == 'oracle' %]
 
 /// Drop a user with everything it owns, once its sessions are gone.
 fn drop_user(name: &str) -> String {
@@ -159,13 +159,13 @@ fn drop_user(name: &str) -> String {
          END;"
     )
 }
-{%- endif %}
+[%- endif %]
 
 async fn execute(container: &ApplicationContainer, statement: &str) {
     let done = container.shared.database.execute(statement).await;
-    done.expect("{{ db_title }} is not reachable — task test:db starts it");
+    done.expect("[= db_title =] is not reachable — task test:db starts it");
 }
-{%- elif db == 'mongo' %}
+[%- elif db == 'mongo' %]
 /// Run `test` on a throwaway database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
     let container = Arc::new(
@@ -186,7 +186,7 @@ pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContain
     }
     dropped.expect("MongoDB is not reachable — task test:db starts it");
 }
-{%- endif %}
+[%- endif %]
 
 /// A client of the API under test.
 pub(crate) struct Api {
@@ -204,11 +204,11 @@ impl Api {
 pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl AsyncFnOnce(Api)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-{%- if auth %}
+[%- if auth %]
     let http = authenticated(&container);
-{%- else %}
+[%- else %]
     let http = reqwest::Client::new();
-{%- endif %}
+[%- endif %]
     let (stop, stopped) = oneshot::channel::<()>();
     let server = thread::spawn(move || {
         let shutdown = async { drop(stopped.await) };
@@ -222,18 +222,18 @@ pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl As
         .await
         .unwrap();
 }
-{%- if auth %}
+[%- if auth %]
 
-/// A client that sends the token of {{ 'an administrator' if authorization else 'a user' }} unless the request brings its own.
+/// A client that sends the token of [= 'an administrator' if authorization else 'a user' =] unless the request brings its own.
 fn authenticated(container: &ApplicationContainer) -> reqwest::Client {
-    let {{ 'mut ' if authorization else '' }}user = User::register("tests@example.com", String::new()).unwrap();
-{%- if authorization %}
+    let [= 'mut ' if authorization else '' =]user = User::register("tests@example.com", String::new()).unwrap();
+[%- if authorization %]
     user.role = Role::Admin;
-{%- endif %}
+[%- endif %]
     let tokens = container.auth.tokens.issue(&user).unwrap();
     let header = format!("Bearer {}", tokens.access_token).parse().unwrap();
     let headers = [(reqwest::header::AUTHORIZATION, header)].into_iter().collect();
     let client = reqwest::Client::builder().default_headers(headers);
     client.build().unwrap()
 }
-{%- endif %}
+[%- endif %]

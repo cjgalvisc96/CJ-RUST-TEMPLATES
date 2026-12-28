@@ -201,7 +201,9 @@ From projects running locally. There are more in [`docs/screenshots/dev/`](docs/
 
 ## Change the template
 
-The files of a project are in `template/`, and the options in `copier.yml`. Check a change with:
+The files of a project are in `template/`, and the options in `copier.yml`. Template expressions, in contents
+and in file names, use `[= value =]`, `[% if ... %]` and `[# comment #]`. The usual `{{ }}` is left to Task, GitHub
+Actions and Grafana, so it needs no escaping. Check a change with:
 
 ```bash
 task test                          # create one project per framework and run its checks
