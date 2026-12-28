@@ -66,7 +66,7 @@ services:
     volumes:
       - [= app_name =]-[= d.service =]-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $$POSTGRES_USER -d $$POSTGRES_DB"]
 [%- elif d.engine == 'mongo' %]
     image: docker.io/library/mongo:8
     environment:
