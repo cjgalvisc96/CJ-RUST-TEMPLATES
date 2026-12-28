@@ -5,6 +5,15 @@
 _min_copier_version: "9.5.0"
 _subdirectory: template
 _templates_suffix: .jinja
+# Delimiters that no generated file uses, so that Task, GitHub Actions and Grafana can keep
+# their own {{ }} without escapes.
+_envops:
+  variable_start_string: "[="
+  variable_end_string: "=]"
+  block_start_string: "[%"
+  block_end_string: "%]"
+  comment_start_string: "[#"
+  comment_end_string: "#]"
 # Each project records its answers and the template version it came from, which is what lets
 # `task template:update` bring later versions of this template into it.
 _answers_file: .copier-answers.yml
@@ -26,29 +35,29 @@ _tasks:
       if [ "${SETUP:-true}" != false ]; then
       cargo fetch --quiet && { [ -f .env ] || cp .env.example .env; };
       fi
-    when: "{{ _copier_operation == 'copy' }}"
+    when: "[= _copier_operation == 'copy' =]"
   # A first commit, so the scaffold is a clean baseline to build on. Only when the destination
   # is not already inside a git repository: an existing repository (e.g. a fresh clone) is
   # left for its owner to commit.
   - command: >-
       if [ "${SETUP:-true}" != false ] && ! git rev-parse --git-dir >/dev/null 2>&1; then
       git init --quiet --initial-branch=main && git add --all &&
-      { git commit --quiet --message "chore: scaffold {{ app_name }} from the {{ framework }} template"
+      { git commit --quiet --message "chore: scaffold [= app_name =] from the [= framework =] template"
       || echo "First commit skipped: configure git user.name/user.email, then commit." >&2; };
       fi
-    when: "{{ _copier_operation == 'copy' }}"
+    when: "[= _copier_operation == 'copy' =]"
 
 _message_after_copy: |
-  Project "{{ app_name }}" ({{ framework_title }}) generated in {{ _copier_conf.dst_path }}
+  Project "[= app_name =]" ([= framework_title =]) generated in [= _copier_conf.dst_path =]
 
 app_name:
   type: str
   help: Application name (kebab-case — used for the package, containers and binaries)
   placeholder: my-app
   validator: >-
-    {% if not (app_name | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')) %}
+    [% if not (app_name | regex_search('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')) %]
     Use lowercase letters, digits and single dashes; start with a letter (e.g. my-app).
-    {% endif %}
+    [% endif %]
 
 framework:
   type: str
@@ -62,13 +71,13 @@ framework:
 module_name:
   type: str
   help: Rust library crate name
-  default: "{{ app_name | replace('-', '_') }}"
+  default: "[= app_name | replace('-', '_') =]"
   validator: >-
-    {% if not (module_name | regex_search('^[a-z][a-z0-9_]*$')) %}
+    [% if not (module_name | regex_search('^[a-z][a-z0-9_]*$')) %]
     Must be a valid lowercase Rust identifier.
-    {% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'argon2', 'jiff', 'jsonwebtoken', 'regex', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn'] %}
-    "{{ module_name }}" is a Rust keyword or a crate this project depends on — pick another name.
-    {% endif %}
+    [% elif module_name in ['self', 'super', 'crate', 'async', 'await', 'dyn', 'fn', 'impl', 'loop', 'match', 'mod', 'move', 'mut', 'pub', 'ref', 'static', 'struct', 'trait', 'type', 'unsafe', 'use', 'where', 'box', 'macro', 'try', 'yield', 'gen', 'enum', 'extern', 'const', 'let', 'test', 'core', 'std', 'alloc', 'axum', 'salvo', 'sqlx', 'mongodb', 'tokio', 'serde', 'config', 'tracing', 'uuid', 'argon2', 'jiff', 'jsonwebtoken', 'regex', 'utoipa', 'validator', 'anyhow', 'opentelemetry', 'prometheus', 'reqwest', 'syn'] %]
+    "[= module_name =]" is a Rust keyword or a crate this project depends on — pick another name.
+    [% endif %]
 
 db:
   type: str
@@ -81,11 +90,11 @@ db:
 db_name:
   type: str
   help: Database name
-  default: "{{ module_name }}"
+  default: "[= module_name =]"
   validator: >-
-    {% if not (db_name | regex_search('^[a-z][a-z0-9_]*$')) %}
+    [% if not (db_name | regex_search('^[a-z][a-z0-9_]*$')) %]
     Use lowercase letters, digits and underscores, starting with a letter (e.g. billing).
-    {% endif %}
+    [% endif %]
 
 db_migration:
   type: str
@@ -108,13 +117,13 @@ auth_engine:
   choices:
     JWT (signed access and refresh tokens): jwt
   default: jwt
-  when: "{{ auth }}"
+  when: "[= auth =]"
 
 authorization:
   type: bool
   help: Authorization — what each user may do
   default: false
-  when: "{{ auth }}"
+  when: "[= auth =]"
 
 authorization_engine:
   type: str
@@ -122,7 +131,7 @@ authorization_engine:
   choices:
     RBAC (roles with permissions): rbac
   default: rbac
-  when: "{{ authorization }}"
+  when: "[= authorization =]"
 
 container:
   type: str
@@ -166,9 +175,9 @@ rust_version:
   help: Rust version (1.95 or newer), e.g. 1.100 or 1.100.1
   default: "1.100.1"
   validator: >-
-    {% if not (rust_version | regex_search('^1\\.(9[5-9]|[1-9][0-9][0-9])(\\.[0-9]+)?$')) %}
+    [% if not (rust_version | regex_search('^1\\.(9[5-9]|[1-9][0-9][0-9])(\\.[0-9]+)?$')) %]
     Use a 1.x or 1.x.y version, 1.95 or newer.
-    {% endif %}
+    [% endif %]
 
 git_repo:
   type: str
@@ -181,7 +190,7 @@ git_repo:
 description:
   type: str
   help: One-line project description
-  default: "{{ app_name }} - a modular-monolith service"
+  default: "[= app_name =] - a modular-monolith service"
 
 author_name:
   type: str
@@ -197,52 +206,52 @@ author_email:
 rust_minor:
   type: str
   when: false
-  default: "{{ rust_version.split('.')[:2] | join('.') }}"
+  default: "[= rust_version.split('.')[:2] | join('.') =]"
 
 db_title:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgreSQL', 'mongo': 'MongoDB'}[db] }}"
+  default: "[= {'postgres': 'PostgreSQL', 'mongo': 'MongoDB'}[db] =]"
 
 db_port:
   type: str
   when: false
-  default: "{{ {'postgres': '5432', 'mongo': '27017'}[db] }}"
+  default: "[= {'postgres': '5432', 'mongo': '27017'}[db] =]"
 
 # How the schema reaches the database: sqlx migrations or versioned SQL applied by Atlas
 # (PostgreSQL, chosen with db_migration), or nothing at all.
 migrations:
   type: str
   when: false
-  default: "{{ {'postgres': db_migration, 'mongo': 'none'}[db] }}"
+  default: "[= {'postgres': db_migration, 'mongo': 'none'}[db] =]"
 
 # Which local stack `observability/` holds: datadog, or the simple/complete Grafana one.
 obs_stack:
   type: str
   when: false
-  default: "{{ 'datadog' if observability_engine == 'datadog' else observability }}"
+  default: "[= 'datadog' if observability_engine == 'datadog' else observability =]"
 
 compose_file:
   type: str
   when: false
-  default: "{{ 'compose.yml' if container == 'podman' else 'docker-compose.yml' }}"
+  default: "[= 'compose.yml' if container == 'podman' else 'docker-compose.yml' =]"
 
 container_file:
   type: str
   when: false
-  default: "{{ 'Containerfile' if container == 'podman' else 'Dockerfile' }}"
+  default: "[= 'Containerfile' if container == 'podman' else 'Dockerfile' =]"
 
 repository_struct:
   type: str
   when: false
-  default: "{{ {'postgres': 'PostgresDummyRepository', 'mongo': 'MongoDummyRepository'}[db] }}"
+  default: "[= {'postgres': 'PostgresDummyRepository', 'mongo': 'MongoDummyRepository'}[db] =]"
 
 ci_file:
   type: str
   when: false
-  default: "{{ {'github': '.github/workflows/ci.yml', 'gitlab': '.gitlab-ci.yml'}[git_repo] }}"
+  default: "[= {'github': '.github/workflows/ci.yml', 'gitlab': '.gitlab-ci.yml'}[git_repo] =]"
 
 framework_title:
   type: str
   when: false
-  default: "{{ {'axum': 'axum', 'actix': 'Actix Web', 'salvo': 'Salvo'}[framework] }}"
+  default: "[= {'axum': 'axum', 'actix': 'Actix Web', 'salvo': 'Salvo'}[framework] =]"

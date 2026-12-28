@@ -6,7 +6,7 @@ use std::{
 use config::Environment;
 use tracing_subscriber::layer::SubscriberExt;
 
-use {{ module_name }}::platform::{
+use [= module_name =]::platform::{
     config::{Owner, Settings},
     logging::json_layer,
 };
@@ -23,7 +23,7 @@ fn settings(variables: &[(&str, &str)]) -> anyhow::Result<Settings> {
 fn unset_variables_keep_their_default() {
     let settings = settings(&[]).unwrap();
     assert_eq!(settings.owner, Owner::Local);
-    assert_eq!(settings.app_name, "{{ app_name }}");
+    assert_eq!(settings.app_name, "[= app_name =]");
     assert!(settings.observability_enable);
 }
 
@@ -32,9 +32,9 @@ fn variables_are_read_with_their_type() {
     let settings = settings(&[
         ("OWNER", "prod"),
         ("DB_PASSWORD", "s3cret"),
-{%- if auth %}
+[%- if auth %]
         ("JWT_SECRET", "0123456789abcdef0123456789abcdef"),
-{%- endif %}
+[%- endif %]
         ("API_PORT", "9000"),
         ("OBSERVABILITY_ENABLE", "false"),
         ("CORS_ALLOW_ORIGINS", "http://a, http://b,"),
@@ -51,15 +51,15 @@ fn variables_are_read_with_their_type() {
 fn a_wrong_value_is_an_error() {
     assert!(settings(&[("OWNER", "staging")]).is_err());
     assert!(settings(&[("API_PORT", "many")]).is_err());
-{%- if auth %}
+[%- if auth %]
     let error = settings(&[("JWT_SECRET", "short")]).unwrap_err();
     assert!(error.to_string().contains("JWT_SECRET"), "{error}");
-{%- endif %}
+[%- endif %]
 }
 
 #[test]
 fn only_the_local_environment_accepts_the_development_secrets() {
-    let defaults = [("DB_PASSWORD", "changeme"){{ ', ("JWT_SECRET", "changeme-only-for-local-development")' if auth else '' }}];
+    let defaults = [("DB_PASSWORD", "changeme")[= ', ("JWT_SECRET", "changeme-only-for-local-development")' if auth else '' =]];
     assert!(settings(&defaults).is_ok());
     for owner in ["dev", "prod"] {
         for (name, value) in defaults {

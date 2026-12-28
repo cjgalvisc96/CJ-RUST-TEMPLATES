@@ -5,8 +5,8 @@ not reach into each other. Each context has three layers, and dependencies only 
 
 ```mermaid
 flowchart LR
-    P[presentation<br/>{{ framework_title }}] --> A[application<br/>use cases]
-    I[infrastructure<br/>{{ db_title }}] --> A
+    P[presentation<br/>[= framework_title =]] --> A[application<br/>use cases]
+    I[infrastructure<br/>[= db_title =]] --> A
     A --> D[domain<br/>entities, ports]
     I --> D
 ```
@@ -19,15 +19,15 @@ src/
 ├── platform/              # settings, logging, telemetry, the root container
 ├── contexts/
 │   ├── shared/            # shared kernel: base types, contracts/ between contexts, database, event bus
-{%- if auth %}
-│   ├── auth/              # users, passwords and tokens{{ '; roles and their permissions' if authorization else '' }}
-{%- endif %}
+[%- if auth %]
+│   ├── auth/              # users, passwords and tokens[= '; roles and their permissions' if authorization else '' =]
+[%- endif %]
 │   └── dummy/             # example bounded context
 │       ├── domain/            # entities.rs, events.rs, errors.rs, repositories.rs (ports)
 │       ├── application/       # dto.rs, commands.rs, queries.rs — one struct per use case
-│       ├── infrastructure/    # the {{ db_title }} repositories
+│       ├── infrastructure/    # the [= db_title =] repositories
 │       └── container.rs       # binds each port to its adapter
-└── presentation/api/      # {{ framework_title }}: the only place the web framework is used
+└── presentation/api/      # [= framework_title =]: the only place the web framework is used
 ```
 
 Each layer is a **folder** with one file per kind of thing (`entities.rs`, `commands.rs`…),
@@ -81,13 +81,13 @@ anyone, and moving a context to its own service later means replacing one implem
 `tests/integration/contracts.rs` shows a consumer wired to the contract, and one running on a fake
 implementation.
 
-{% if auth -%}
-## Authentication{{ ' and authorization' if authorization else '' }}
+[% if auth -%]
+## Authentication[= ' and authorization' if authorization else '' =]
 
 | Route | |
 |---|---|
 | `POST /api/v1/auth/register` | Create a user (`email`, `password` of 12 characters or more) |
-| `POST /api/v1/auth/token` | Log in: an access token ({{ '`JWT_ACCESS_MINUTES`' }}, 15 minutes) and a refresh token (`JWT_REFRESH_DAYS`, 7 days) |
+| `POST /api/v1/auth/token` | Log in: an access token ([= '`JWT_ACCESS_MINUTES`' =], 15 minutes) and a refresh token (`JWT_REFRESH_DAYS`, 7 days) |
 | `POST /api/v1/auth/refresh` | Trade the refresh token for new ones |
 | `GET /api/v1/auth/me` | The user behind the token |
 
@@ -95,7 +95,7 @@ Every other route of the API needs `Authorization: Bearer <access token>` and an
 one: its handler takes a `Caller`, and a test checks that no route forgot to. Passwords are stored as Argon2id hashes. Tokens are JWTs signed with `JWT_SECRET`, so checking
 one takes no database query; the price is that a token cannot be revoked before it expires. Changing
 `JWT_SECRET` ends every session at once.
-{% if authorization %}
+[% if authorization %]
 Each user has one **role**, and `contexts/auth/domain/roles.rs` says what each role
 may do:
 
@@ -107,7 +107,7 @@ may do:
 A route names the permission it needs, `caller.require("dummies:delete")?`, and answers `403` to a user whose
 role does not grant it. No route changes a role: an operator runs
 `task auth:role EMAIL=ana@example.com ROLE=admin`. The new role applies from the next access token on.
-{% endif %}
+[% endif %]
 Authentication is a bounded context like any other (`contexts/auth`). The routes, and any context that
 needs it, know only its contract, `contexts/shared/contracts/auth.rs`. Most use cases need even less: pass
 them the `user_id`.
@@ -115,26 +115,26 @@ them the `user_id`.
 Not included, because they depend on the product: confirming the email address, resetting a password,
 and limiting login attempts (do that in the gateway or load balancer in front of the API).
 
-{% endif -%}
+[% endif -%]
 ## How a request flows
 
-1. A route {{ ('checks the token and the permission, then ' if authorization else 'checks the token, then ') if auth else '' }}parses and validates the request (`extract`,
+1. A route [= ('checks the token and the permission, then ' if authorization else 'checks the token, then ') if auth else '' =]parses and validates the request (`extract`,
    `validation.rs`) into a use-case input.
 2. It takes the use case from the container and runs it inside a **Unit of Work**:
    `container.shared.unit_of_work.run(command)`.
 3. The use case works on the domain entity and talks to the **repository port**.
-4. The container supplied the {{ db_title }} repository behind that port.
-{%- if db == 'postgres' %} It runs its statements on
+4. The container supplied the [= db_title =] repository behind that port.
+[%- if db == 'postgres' %] It runs its statements on
    the transaction of the Unit of Work (`current_transaction()`), which commits when the use case
    succeeds and rolls back when it fails or its request is dropped.
-{%- endif %}
+[%- endif %]
 5. Domain errors are translated to HTTP statuses in one place (`presentation/api/errors.rs`). What
    an adapter failed with is logged with its causes, and answered as a plain `500`.
-{%- if db == 'postgres' %}
+[%- if db == 'postgres' %]
 
 SQL is written as plain queries (`sqlx::query_as`), so building needs no database. The integration
 tests run every one of them against a real PostgreSQL.
-{%- endif %}
+[%- endif %]
 
 ## Adding code
 

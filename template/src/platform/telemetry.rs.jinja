@@ -1,28 +1,28 @@
-{%- set complete = observability == 'complete' -%}
-{%- set pooled = complete and db == 'postgres' -%}
-//! OpenTelemetry: traces{{ ', metrics and logs' if complete else ' and metrics' }} over OTLP — on unless `OBSERVABILITY_ENABLE=false`.
+[%- set complete = observability == 'complete' -%]
+[%- set pooled = complete and db == 'postgres' -%]
+//! OpenTelemetry: traces[= ', metrics and logs' if complete else ' and metrics' =] over OTLP — on unless `OBSERVABILITY_ENABLE=false`.
 
 use opentelemetry::{KeyValue, global, trace::TracerProvider as _};
-{%- if complete %}
+[%- if complete %]
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-{%- endif %}
-use opentelemetry_otlp::{ {{- 'LogExporter, ' if complete }}MetricExporter, SpanExporter, WithExportConfig};
+[%- endif %]
+use opentelemetry_otlp::{ [=- 'LogExporter, ' if complete =]MetricExporter, SpanExporter, WithExportConfig};
 use opentelemetry_sdk::{
     Resource,
-{%- if complete %}
+[%- if complete %]
     logs::SdkLoggerProvider,
-{%- endif %}
+[%- endif %]
     metrics::SdkMeterProvider, propagation::TraceContextPropagator, trace::SdkTracerProvider,
 };
-{%- if pooled %}
+[%- if pooled %]
 use sqlx::PgPool;
-{%- endif %}
+[%- endif %]
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{Layer, filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::platform::{config::Settings, logging::json_layer};
 
-/// The crate's own spans{{ ' and events' if complete }}: what libraries record stays out of the telemetry.
+/// The crate's own spans[= ' and events' if complete =]: what libraries record stays out of the telemetry.
 fn own_code() -> Targets {
     Targets::new().with_target(env!("CARGO_CRATE_NAME"), LevelFilter::INFO)
 }
@@ -35,9 +35,9 @@ pub struct Telemetry {
 struct Providers {
     traces: SdkTracerProvider,
     metrics: SdkMeterProvider,
-{%- if complete %}
+[%- if complete %]
     logs: SdkLoggerProvider,
-{%- endif %}
+[%- endif %]
 }
 
 impl Telemetry {
@@ -53,17 +53,17 @@ impl Telemetry {
                 .with_tracer(tracer)
                 .with_filter(own_code())
         });
-{%- if complete %}
+[%- if complete %]
         let logs = providers.as_ref().map(|providers| {
             OpenTelemetryTracingBridge::new(&providers.logs).with_filter(own_code())
         });
-{%- endif %}
+[%- endif %]
         tracing_subscriber::registry()
             .with(json_layer(&settings.log_level, std::io::stdout))
             .with(traces)
-{%- if complete %}
+[%- if complete %]
             .with(logs)
-{%- endif %}
+[%- endif %]
             .try_init()?;
         Ok(Self { providers })
     }
@@ -76,9 +76,9 @@ impl Telemetry {
         let results = [
             providers.traces.shutdown(),
             providers.metrics.shutdown(),
-{%- if complete %}
+[%- if complete %]
             providers.logs.shutdown(),
-{%- endif %}
+[%- endif %]
         ];
         for error in results.into_iter().filter_map(Result::err) {
             tracing::warn!(%error, "telemetry.shutdown_failed");
@@ -111,10 +111,10 @@ impl Providers {
             .with_endpoint(endpoint)
             .build()?;
         let metrics = SdkMeterProvider::builder()
-            .with_resource(resource{{ '.clone()' if complete }})
+            .with_resource(resource[= '.clone()' if complete =])
             .with_periodic_exporter(exporter)
             .build();
-{%- if complete %}
+[%- if complete %]
 
         let exporter = LogExporter::builder()
             .with_tonic()
@@ -124,20 +124,20 @@ impl Providers {
             .with_resource(resource)
             .with_batch_exporter(exporter)
             .build();
-{%- endif %}
+[%- endif %]
 
         global::set_text_map_propagator(TraceContextPropagator::new());
         global::set_meter_provider(metrics.clone());
         Ok(Self {
             traces,
             metrics,
-{%- if complete %}
+[%- if complete %]
             logs,
-{%- endif %}
+[%- endif %]
         })
     }
 }
-{%- if pooled %}
+[%- if pooled %]
 
 /// Report the connections in use and idle, and the pool's limit.
 pub fn observe_pool(pool: &PgPool) {
@@ -159,4 +159,4 @@ pub fn observe_pool(pool: &PgPool) {
         })
         .build();
 }
-{%- endif %}
+[%- endif %]

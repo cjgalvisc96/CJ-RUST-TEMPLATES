@@ -1,4 +1,4 @@
-use {{ module_name }}::{
+use [= module_name =]::{
     contexts::shared::domain::errors::DomainError,
     presentation::api::{
         errors::to_http_error,
@@ -49,7 +49,7 @@ fn bodies_are_parsed_and_validated() {
     let request: CreateDummyRequest = from_json(br#"{"name": "Widget"}"#).unwrap();
     assert_eq!((request.name.as_str(), request.description.as_str()), ("Widget", ""));
 
-    let long = format!(r#"{% raw %}{{"name": "{}"}}{% endraw %}"#, "x".repeat(201));
+    let long = format!(r#"{{"name": "{}"}}"#, "x".repeat(201));
     for body in ["", "{}", "[]", r#"{"name": ""}"#, r#"{"name": 1}"#, &long] {
         let result = from_json::<CreateDummyRequest>(body.as_bytes());
         assert!(matches!(result, Err(DomainError::Validation(_))), "{body}");

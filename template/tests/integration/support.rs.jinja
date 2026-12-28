@@ -7,10 +7,10 @@ use futures_util::FutureExt;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use {{ module_name }}::{
-{%- if auth %}
-    contexts::auth::domain::{{ '{entities::User, roles::Role}' if authorization else 'entities::User' }},
-{%- endif %}
+use [= module_name =]::{
+[%- if auth %]
+    contexts::auth::domain::[= '{entities::User, roles::Role}' if authorization else 'entities::User' =],
+[%- endif %]
     platform::{config::Settings, container::ApplicationContainer},
     presentation::api::app::serve,
 };
@@ -24,7 +24,7 @@ pub(crate) fn settings() -> Settings {
     let source = Environment::default().source(Some(variables.chain([local]).collect()));
     Settings::from_source(source).unwrap()
 }
-{% if db == 'postgres' %}
+[% if db == 'postgres' %]
 /// Run `test` on a throwaway, migrated database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
     let admin = ApplicationContainer::new(settings()).unwrap();
@@ -56,14 +56,14 @@ async fn execute(container: &ApplicationContainer, statement: String) {
         .await
         .expect("PostgreSQL is not reachable — task test:db starts it");
 }
-{% if migrations == 'sqlx' %}
+[% if migrations == 'sqlx' %]
 async fn migrate(container: &ApplicationContainer) {
-    {{ module_name }}::contexts::shared::infrastructure::database::MIGRATOR
+    [= module_name =]::contexts::shared::infrastructure::database::MIGRATOR
         .run(container.shared.database.pool())
         .await
         .unwrap();
 }
-{%- else %}
+[%- else %]
 /// Apply the versioned files Atlas applies in a deployment, in the same order.
 async fn migrate(container: &ApplicationContainer) {
     let mut files: Vec<_> = std::fs::read_dir("migrations/versions")
@@ -76,8 +76,8 @@ async fn migrate(container: &ApplicationContainer) {
         execute(container, std::fs::read_to_string(file).unwrap()).await;
     }
 }
-{%- endif %}
-{%- elif db == 'mongo' %}
+[%- endif %]
+[%- elif db == 'mongo' %]
 /// Run `test` on a throwaway database, which is dropped even when the test fails.
 pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContainer>)) {
     let container = Arc::new(
@@ -98,7 +98,7 @@ pub(crate) async fn with_container(test: impl AsyncFnOnce(Arc<ApplicationContain
     }
     dropped.expect("MongoDB is not reachable — task test:db starts it");
 }
-{%- endif %}
+[%- endif %]
 
 /// A client of the API under test.
 pub(crate) struct Api {
@@ -116,11 +116,11 @@ impl Api {
 pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl AsyncFnOnce(Api)) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-{%- if auth %}
+[%- if auth %]
     let http = authenticated(&container);
-{%- else %}
+[%- else %]
     let http = reqwest::Client::new();
-{%- endif %}
+[%- endif %]
     let (stop, stopped) = oneshot::channel::<()>();
     let server = thread::spawn(move || {
         let shutdown = async { drop(stopped.await) };
@@ -134,18 +134,18 @@ pub(crate) async fn with_api(container: Arc<ApplicationContainer>, test: impl As
         .await
         .unwrap();
 }
-{%- if auth %}
+[%- if auth %]
 
-/// A client that sends the token of {{ 'an administrator' if authorization else 'a user' }} unless the request brings its own.
+/// A client that sends the token of [= 'an administrator' if authorization else 'a user' =] unless the request brings its own.
 fn authenticated(container: &ApplicationContainer) -> reqwest::Client {
-    let {{ 'mut ' if authorization else '' }}user = User::register("tests@example.com", String::new()).unwrap();
-{%- if authorization %}
+    let [= 'mut ' if authorization else '' =]user = User::register("tests@example.com", String::new()).unwrap();
+[%- if authorization %]
     user.role = Role::Admin;
-{%- endif %}
+[%- endif %]
     let tokens = container.auth.tokens.issue(&user).unwrap();
     let header = format!("Bearer {}", tokens.access_token).parse().unwrap();
     let headers = [(reqwest::header::AUTHORIZATION, header)].into_iter().collect();
     let client = reqwest::Client::builder().default_headers(headers);
     client.build().unwrap()
 }
-{%- endif %}
+[%- endif %]

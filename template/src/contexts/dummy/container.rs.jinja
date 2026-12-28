@@ -10,7 +10,7 @@ use crate::contexts::{
             service::DummyContractService,
         },
         domain::repositories::DummyRepository,
-        infrastructure::repositories::{{ repository_struct }},
+        infrastructure::repositories::[= repository_struct =],
     },
     shared::{container::SharedContainer, contracts::dummy::DummyService},
 };
@@ -29,12 +29,12 @@ pub struct DummyContainer {
 impl DummyContainer {
     #[must_use]
     pub fn new(shared: &SharedContainer) -> Self {
-{%- if db == 'postgres' %}
-        let repository: Arc<dyn DummyRepository> = Arc::new({{ repository_struct }});
-{%- else %}
+[%- if db == 'postgres' %]
+        let repository: Arc<dyn DummyRepository> = Arc::new([= repository_struct =]);
+[%- else %]
         let repository: Arc<dyn DummyRepository> =
-            Arc::new({{ repository_struct }}::new(&shared.database));
-{%- endif %}
+            Arc::new([= repository_struct =]::new(&shared.database));
+[%- endif %]
         Self {
             create_dummy: CreateDummyCommand::new(
                 Arc::clone(&repository),

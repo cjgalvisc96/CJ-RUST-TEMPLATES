@@ -1,12 +1,12 @@
-//! Repositories and the HTTP API against the local {{ db_title }} (`task test:db` starts it).
+//! Repositories and the HTTP API against the local [= db_title =] (`task test:db` starts it).
 
 mod api;
-{%- if auth %}
+[%- if auth %]
 mod auth;
-{%- endif %}
+[%- endif %]
 mod contracts;
-{%- if db == 'postgres' %}
+[%- if db == 'postgres' %]
 mod database;
-{%- endif %}
+[%- endif %]
 mod dummy_repository;
 mod support;

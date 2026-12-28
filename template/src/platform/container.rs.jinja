@@ -1,13 +1,13 @@
 //! `ApplicationContainer` — the composition root.
 
-{% if auth -%}
+[% if auth -%]
 use secrecy::ExposeSecret;
 
-{% endif -%}
+[% endif -%]
 use crate::contexts::{
-{%- if auth %}
+[%- if auth %]
     auth::{container::AuthContainer, infrastructure::jwt::JwtTokenService},
-{%- endif %}
+[%- endif %]
     dummy::container::DummyContainer,
     shared::{
         container::SharedContainer, infrastructure::database::Database,
@@ -18,26 +18,26 @@ use crate::platform::config::Settings;
 pub struct ApplicationContainer {
     pub settings: Settings,
     pub shared: SharedContainer,
-{%- if auth %}
+[%- if auth %]
     pub auth: AuthContainer,
-{%- endif %}
+[%- endif %]
     pub dummy: DummyContainer,
 }
 
 impl ApplicationContainer {
-    /// Opens no connection yet, but needs a Tokio runtime for the database {{ 'pool' if db == 'postgres' else 'client' }}'s upkeep.
+    /// Opens no connection yet, but needs a Tokio runtime for the database [= 'pool' if db == 'postgres' else 'client' =]'s upkeep.
     pub fn new(settings: Settings) -> anyhow::Result<Self> {
-{%- if db == 'postgres' %}
+[%- if db == 'postgres' %]
         let database = Database::new(
             settings.database_options(),
             settings.db_pool_max_connections,
         );
-{%- elif db == 'mongo' %}
+[%- elif db == 'mongo' %]
         let database = Database::new(settings.database_options(), &settings.db_name)?;
-{%- endif %}
+[%- endif %]
         let shared = SharedContainer::new(database);
         Ok(Self {
-{%- if auth %}
+[%- if auth %]
             auth: AuthContainer::new(
                 &shared,
                 JwtTokenService::new(
@@ -47,7 +47,7 @@ impl ApplicationContainer {
                     settings.jwt_refresh_days,
                 )?,
             ),
-{%- endif %}
+[%- endif %]
             dummy: DummyContainer::new(&shared),
             shared,
             settings,

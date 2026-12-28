@@ -10,8 +10,8 @@ use syn::visit::{self, Visit};
 mod harness;
 
 /// The crates of the web layer and of persistence.
-const WEB: &[&str] = &["{{ {'axum': 'axum", "tower_http', 'actix': 'actix_cors", "actix_web', 'salvo': 'salvo'}[framework] }}", "utoipa", "utoipa_swagger_ui", "validator"];
-const PERSISTENCE: &[&str] = &["{{ {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] }}"];
+const WEB: &[&str] = &["[= {'axum': 'axum", "tower_http', 'actix': 'actix_cors", "actix_web', 'salvo': 'salvo'}[framework] =]", "utoipa", "utoipa_swagger_ui", "validator"];
+const PERSISTENCE: &[&str] = &["[= {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] =]"];
 /// The only crates business code may use.
 const DOMAIN: &[&str] = &["async_trait", "jiff", "thiserror", "uuid"];
 const APPLICATION: &[&str] = &["async_trait", "jiff", "thiserror", "tracing", "uuid"];
@@ -227,16 +227,16 @@ fn a_broken_boundary_is_noticed() {
         // A technology in the wrong layer.
         ("contexts::dummy::domain::entities", "use {serde::Serialize, std::fmt};"),
         ("contexts::dummy::infrastructure::repositories", "use utoipa::ToSchema;"),
-        ("presentation::api::app", "fn f() -> {{ {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] }}::Error { todo!() }"),
+        ("presentation::api::app", "fn f() -> [= {'postgres': 'sqlx', 'mongo': 'mongodb'}[db] =]::Error { todo!() }"),
         ("presentation::api::app", "use crate::contexts::dummy::infrastructure::repositories;"),
         ("presentation::api::app", "use crate::contexts::dummy::domain::entities::Dummy;"),
-{%- if auth %}
+[%- if auth %]
         // The auth context is known by its contract only.
         ("contexts::auth::domain::entities", "use jsonwebtoken::encode;"),
         ("contexts::dummy::application::commands", "use crate::contexts::auth::application::ports::TokenService;"),
         ("contexts::shared::domain::entities", "use crate::contexts::auth::domain::entities::User;"),
         ("presentation::api::security", "use crate::contexts::auth::domain::entities::User;"),
-{%- endif %}
+[%- endif %]
         // Code outside the known layers.
         ("contexts::dummy::helpers", "use crate::contexts::shared::domain::errors;"),
     ];

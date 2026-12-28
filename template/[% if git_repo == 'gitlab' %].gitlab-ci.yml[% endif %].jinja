@@ -1,0 +1,111 @@
+# Every gate is its own job: they run in parallel in a single stage and report
+# independently, so one failure never hides another. Each job runs the same
+# Taskfile target you run locally. The tests job gets a [= db_title =] service.
+
+stages:
+  - check
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+variables:
+  CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
+  TOOLS: ""
+  # renovate: datasource=github-releases depName=cargo-bins/cargo-binstall
+  BINSTALL_VERSION: "1.31.0"
+  # renovate: datasource=github-releases depName=go-task/task
+  TASK_VERSION: "3.55.0"
+
+default:
+  image: rust:[= rust_version =]
+  interruptible: true
+  cache:
+    key:
+      files:
+        - Cargo.lock
+      prefix: $CI_JOB_NAME
+    paths:
+      - .cargo-home/registry
+      - target
+  before_script:
+    - export PATH="$CARGO_HOME/bin:$PATH" && mkdir -p "$CARGO_HOME/bin"
+    - curl -sSfL "https://github.com/cargo-bins/cargo-binstall/releases/download/v$BINSTALL_VERSION/cargo-binstall-$(uname -m)-unknown-linux-musl.tgz" | tar xz -C "$CARGO_HOME/bin"
+    - curl -sSfL https://taskfile.dev/install.sh | sh -s -- -b "$CARGO_HOME/bin" "v$TASK_VERSION"
+    - if [ -n "$TOOLS" ]; then cargo binstall --no-confirm --disable-telemetry $TOOLS; fi
+
+lint:
+  stage: check
+  script:
+    - task check:linter
+
+deadcode:
+  stage: check
+  variables:
+    TOOLS: cargo-machete
+  script:
+    - task check:deadcode
+
+security:
+  stage: check
+  variables:
+    TOOLS: cargo-deny
+  script:
+    - task check:security
+
+architecture:
+  stage: check
+  variables:
+    TOOLS: cargo-nextest
+  script:
+    - task check:architecture
+
+tests:
+  stage: check
+  services:
+[%- if db == 'postgres' %]
+    - name: postgres:17-alpine
+      alias: db
+[%- elif db == 'mongo' %]
+    - name: mongo:8
+      alias: db
+[%- endif %]
+  variables:
+    TOOLS: cargo-nextest cargo-llvm-cov
+[%- if db == 'postgres' %]
+    POSTGRES_USER: [= module_name =]
+    POSTGRES_PASSWORD: changeme
+    POSTGRES_DB: [= db_name =]
+    DB_HOST: db
+[%- elif db == 'mongo' %]
+    MONGO_INITDB_ROOT_USERNAME: [= module_name =]
+    MONGO_INITDB_ROOT_PASSWORD: changeme
+    DB_HOST: db
+[%- endif %]
+  script:
+    - task test:coverage
+  # The third percentage of llvm-cov's TOTAL row: lines.
+  coverage: '/^TOTAL(?:\s+\d+\s+\d+\s+[\d.]+%){2}\s+\d+\s+\d+\s+([\d.]+)%/'
+
+docs:
+  stage: check
+  image: ghcr.io/astral-sh/uv:python3.14-bookworm-slim
+  cache: []
+  before_script:
+    - uv tool install --quiet go-task-bin
+    - export PATH="$(uv tool dir --bin):$PATH"
+  script:
+    - task docs:build
+
+# The same scan as `task check:files`, on the scanner's own image. (`task check:image` needs a
+# container engine, which shared runners do not offer without extra privileges.)
+files:
+  stage: check
+  image:
+    name: docker.io/aquasec/trivy:0.77.0
+    entrypoint: [""]
+  cache: []
+  before_script: []
+  script:
+    - trivy fs --quiet --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --scanners secret,misconfig .

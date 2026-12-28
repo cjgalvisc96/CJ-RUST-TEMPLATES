@@ -14,7 +14,7 @@ Enforced via `task test:coverage` (part of `task check:all`).
   **in-memory fakes** in `tests/unit/fakes.rs`. No database, no web framework.
 
 - **Integration** (`tests/integration/`) — real repositories and the real HTTP API against the
-  local {{ db_title }} (the tasks start it). `with_container` in `tests/integration/support.rs` gives
+  local [= db_title =] (the tasks start it). `with_container` in `tests/integration/support.rs` gives
   every test its own database; `with_api` serves the API on a free port.
 - **Architecture** (`tests/architecture/`) — the layer boundaries, and that what the harness and the
   docs name exists.

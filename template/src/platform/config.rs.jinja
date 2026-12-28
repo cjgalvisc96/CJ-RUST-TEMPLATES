@@ -2,14 +2,14 @@
 
 use anyhow::ensure;
 use config::{Config, Environment};
-{% if db == 'mongo' -%}
+[% if db == 'mongo' -%]
 use mongodb::options::{ClientOptions, Credential, ServerAddress};
-{% endif -%}
+[% endif -%]
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-{%- if db == 'postgres' %}
+[%- if db == 'postgres' %]
 use sqlx::postgres::PgConnectOptions;
-{%- endif %}
+[%- endif %]
 
 /// The environment the service runs in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -38,7 +38,7 @@ pub struct Settings {
     pub owner: Owner,
     pub app_name: String,
     pub api_port: u16,
-    /// A level (`info`) or `tracing` directives (`info,{{ module_name }}=debug`).
+    /// A level (`info`) or `tracing` directives (`info,[= module_name =]=debug`).
     pub log_level: String,
     /// Comma-separated origins, or `*`.
     pub cors_allow_origins: String,
@@ -48,19 +48,19 @@ pub struct Settings {
     pub db_name: String,
     pub db_user: String,
     pub db_password: SecretString,
-{%- if db == 'mongo' %}
+[%- if db == 'mongo' %]
     pub db_auth_source: String,
-{%- endif %}
-{%- if db == 'postgres' %}
+[%- endif %]
+[%- if db == 'postgres' %]
     pub db_pool_max_connections: u32,
-{%- endif %}
-{%- if auth %}
+[%- endif %]
+[%- if auth %]
 
     /// Signs the access and refresh tokens; whoever knows it can be any user.
     pub jwt_secret: SecretString,
     pub jwt_access_minutes: u32,
     pub jwt_refresh_days: u32,
-{%- endif %}
+[%- endif %]
 
     /// Telemetry is exported over OTLP; `OBSERVABILITY_ENABLE=false` turns it off.
     pub observability_enable: bool,
@@ -71,26 +71,26 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             owner: Owner::Local,
-            app_name: "{{ app_name }}".to_owned(),
+            app_name: "[= app_name =]".to_owned(),
             api_port: 8000,
             log_level: "info".to_owned(),
             cors_allow_origins: "*".to_owned(),
             db_host: "localhost".to_owned(),
-            db_port: {{ db_port }},
-            db_name: "{{ db_name }}".to_owned(),
-            db_user: "{{ module_name }}".to_owned(),
+            db_port: [= db_port =],
+            db_name: "[= db_name =]".to_owned(),
+            db_user: "[= module_name =]".to_owned(),
             db_password: "changeme".into(),
-{%- if db == 'mongo' %}
+[%- if db == 'mongo' %]
             db_auth_source: "admin".to_owned(),
-{%- endif %}
-{%- if db == 'postgres' %}
+[%- endif %]
+[%- if db == 'postgres' %]
             db_pool_max_connections: 20,
-{%- endif %}
-{%- if auth %}
+[%- endif %]
+[%- if auth %]
             jwt_secret: "changeme-only-for-local-development".into(),
             jwt_access_minutes: 15,
             jwt_refresh_days: 7,
-{%- endif %}
+[%- endif %]
             observability_enable: true,
             otel_exporter_otlp_endpoint: "http://localhost:4317".to_owned(),
         }
@@ -107,17 +107,17 @@ impl Settings {
     pub fn from_source(environment: Environment) -> anyhow::Result<Self> {
         let config = Config::builder().add_source(environment).build()?;
         let settings: Self = config.try_deserialize()?;
-{%- if auth %}
+[%- if auth %]
         ensure!(
             settings.jwt_secret.expose_secret().len() >= 32,
             "JWT_SECRET: use 32 characters or more"
         );
-{%- endif %}
+[%- endif %]
         let secrets = [
             ("DB_PASSWORD", &settings.db_password),
-{%- if auth %}
+[%- if auth %]
             ("JWT_SECRET", &settings.jwt_secret),
-{%- endif %}
+[%- endif %]
         ];
         for (name, secret) in secrets {
             let is_default = secret.expose_secret().to_lowercase().starts_with("changeme");
@@ -135,7 +135,7 @@ impl Settings {
             .map(str::trim)
             .filter(|origin| !origin.is_empty())
     }
-{%- if db == 'postgres' %}
+[%- if db == 'postgres' %]
 
     #[must_use]
     pub fn database_options(&self) -> PgConnectOptions {
@@ -147,7 +147,7 @@ impl Settings {
             .password(self.db_password.expose_secret())
             .application_name(&self.app_name)
     }
-{%- elif db == 'mongo' %}
+[%- elif db == 'mongo' %]
 
     #[must_use]
     pub fn database_options(&self) -> ClientOptions {
@@ -166,5 +166,5 @@ impl Settings {
             .app_name(self.app_name.clone())
             .build()
     }
-{%- endif %}
+[%- endif %]
 }

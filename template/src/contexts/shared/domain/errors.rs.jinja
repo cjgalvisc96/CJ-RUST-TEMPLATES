@@ -17,16 +17,16 @@ pub enum DomainError {
     #[error("{0}")]
     Conflict(String),
 
-{%- if auth %}
+[%- if auth %]
     /// The caller did not prove who they are.
     #[error("{0}")]
     Unauthenticated(String),
-{% endif %}
-{%- if authorization %}
+[% endif %]
+[%- if authorization %]
     /// The caller is known, but may not do this.
     #[error("{0}")]
     PermissionDenied(String),
-{% endif %}
+[% endif %]
     /// An adapter behind a port failed (database down, timeout…). Not a business outcome:
     /// the cause is logged, never shown to a client.
     #[error("unexpected failure: {0}")]

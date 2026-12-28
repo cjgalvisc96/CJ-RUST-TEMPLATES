@@ -2,7 +2,7 @@
 name: add-bounded-context
 description: >-
   Add a new bounded context as a full vertical slice (domain → application → infrastructure →
-  container.rs), register it in the root ApplicationContainer, expose it through the {{ framework_title }} API, and write its tests.
+  container.rs), register it in the root ApplicationContainer, expose it through the [= framework_title =] API, and write its tests.
 ---
 
 # Skill: Add a Bounded Context
@@ -35,7 +35,7 @@ contexts/<name>/
 │   ├── commands.rs       # one struct per write use case
 │   └── queries.rs        # one struct per read use case
 ├── infrastructure/
-│   └── repositories.rs   # the {{ db_title }} repository
+│   └── repositories.rs   # the [= db_title =] repository
 └── container.rs          # <Name>Container: binds the port to the repository
 ```
 
@@ -43,27 +43,27 @@ contexts/<name>/
 
 1. **`domain/`** — pure Rust: the aggregate, its id, its errors and the repository trait.
 2. **`application/`** — use cases that depend only on the domain traits.
-{%- if db == 'postgres' %}
+[%- if db == 'postgres' %]
 3. **`infrastructure/`** — a private `#[derive(FromRow)]` row that converts to the entity, and the
    repository, which runs its statements on `current_transaction()`
    (`contexts/shared/infrastructure/database.rs`).
-{%- elif db == 'mongo' %}
+[%- elif db == 'mongo' %]
 3. **`infrastructure/`** — a private serde document that converts to the entity, and the repository,
    built on `Database::collection` (`contexts/shared/infrastructure/database.rs`).
-{%- endif %}
+[%- endif %]
 
 ### 3. Schema
 
-{% if migrations == 'sqlx' -%}
+[% if migrations == 'sqlx' -%]
 `task sqlx:new NAME=add_<name>` creates an up/down pair under `migrations/`; write both. Every table
 carries the base columns of the baseline: prefixed id, timestamps, soft delete.
-{%- elif migrations == 'atlas' -%}
+[%- elif migrations == 'atlas' -%]
 Add the table to `migrations/schema.sql`, with the base columns of `dummies`, then
 `task atlas:diff NAME=add_<name>` generates the migration; review it before committing.
-{%- else -%}
+[%- else -%]
 Nothing to do: MongoDB creates the collection on first write. Create any index the context needs
 where its repository is wired.
-{%- endif %}
+[%- endif %]
 
 ### 4. Register the container
 
@@ -97,12 +97,12 @@ let <name> = <Name>Container::new(&shared, Arc::clone(&dummy.service));
 Add `presentation/api/v1/<name>/{serializers.rs,routes.rs}`, mount it in `presentation/api/app.rs`, and list
 its handlers in `presentation/api/docs.rs` for the OpenAPI document. The boundaries of the new context are
 enforced already (`tests/architecture`).
-{%- if authorization %} Take a `Caller` in
+[%- if authorization %] Take a `Caller` in
 every handler and start it with `caller.require("<name>s:read")?` (or `write`, `delete`…), and grant those permissions
 to roles in `contexts/auth/domain/roles.rs`.
-{%- elif auth %} Take a `Caller` in
+[%- elif auth %] Take a `Caller` in
 every handler, as the dummies' ones do: that is what asks for a token.
-{%- endif %}
+[%- endif %]
 
 ### 6. Tests
 

@@ -20,7 +20,7 @@ impl SharedContainer {
     #[must_use]
     pub fn new(database: Database) -> Self {
         Self {
-            unit_of_work: {{ 'UnitOfWork::new(&database)' if db == 'postgres' else 'UnitOfWork' }},
+            unit_of_work: [= 'UnitOfWork::new(&database)' if db == 'postgres' else 'UnitOfWork' =],
             event_publisher: Arc::new(InMemoryEventPublisher::default()),
             database,
         }

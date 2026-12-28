@@ -5,7 +5,7 @@ use std::sync::Arc;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 
-use {{ module_name }}::{
+use [= module_name =]::{
     contexts::dummy::domain::entities::DummyId,
     platform::{config::Settings, container::ApplicationContainer},
 };
@@ -14,7 +14,7 @@ use crate::support::{Api, settings, with_api, with_container};
 
 const DUMMIES: &str = "/api/v1/dummies";
 
-/// The API{{ ', called by an administrator' if authorization else ', called by a user' if auth else '' }}.
+/// The API[= ', called by an administrator' if authorization else ', called by a user' if auth else '' =].
 async fn on_api(test: impl AsyncFnOnce(Api)) {
     with_container(async |container| with_api(container, test).await).await;
 }
@@ -222,7 +222,7 @@ async fn only_the_allowed_origins_may_call_from_a_browser() {
     })
     .await;
 }
-{%- if observability == 'complete' %}
+[%- if observability == 'complete' %]
 
 #[tokio::test]
 async fn requests_are_counted_by_method_and_status() {
@@ -249,4 +249,4 @@ async fn requests_are_counted_by_method_and_status() {
     })
     .await;
 }
-{%- endif %}
+[%- endif %]
