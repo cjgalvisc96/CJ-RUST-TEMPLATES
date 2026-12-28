@@ -120,3 +120,8 @@ tasks:
       - mkdir -p "$HOME/.claude/skills/create-app"
       - cp .claude/skills/create-app/SKILL.md "$HOME/.claude/skills/create-app/SKILL.md"
       - echo "Installed → $HOME/.claude/skills/create-app/SKILL.md"
+
+  sync:shared:
+    desc: "Copy the files shared with CJ-PY-TEMPLATES (REF=main or REF=dev moves to its latest commit)"
+    cmds:
+      - ./scripts/sync-shared.sh {{.REF}}

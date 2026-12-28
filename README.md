@@ -214,6 +214,10 @@ task test:update                   # update an existing project
 
 CI runs them on every push to `main` or `dev` and every pull request.
 
+Some files are copies: [CJ-PY-TEMPLATES](https://github.com/cjgalvisc96/CJ-PY-TEMPLATES) owns those listed in its
+`shared-files.txt`. Edit them there, then run `task sync:shared REF=main` here (`REF=dev` on `dev`). CI fails when a
+copy differs from the version in `shared-ref.txt`.
+
 ## License
 
 [MIT](LICENSE)
